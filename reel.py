@@ -2,7 +2,7 @@
 import asyncio, glob, json, os, random, tempfile, time
 from pathlib import Path
 
-import boto3, edge_tts, numpy as np, requests
+import edge_tts, numpy as np, requests
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from moviepy.editor import (AudioFileClip, CompositeAudioClip, ImageClip,
                             concatenate_videoclips)
@@ -99,24 +99,23 @@ def build_video(lines, out):
                           ffmpeg_params=["-pix_fmt", "yuv420p"], logger=None)
 
 
-def upload(path):
-    s3 = boto3.client("s3", endpoint_url=os.environ["R2_ENDPOINT"],
-                      aws_access_key_id=os.environ["R2_KEY"],
-                      aws_secret_access_key=os.environ["R2_SECRET"])
-    key = f"reels/{int(time.time())}.mp4"
-    s3.upload_file(path, os.environ["R2_BUCKET"], key,
-                   ExtraArgs={"ContentType": "video/mp4"})
-    return f"{os.environ['R2_PUBLIC_URL'].rstrip('/')}/{key}"
-
-
-def post_instagram(video_url, caption):
+def post_instagram(path, caption):
+    """Upload the video file straight to Instagram (no hosting needed)."""
     ig, token = os.environ["IG_USER_ID"], os.environ["IG_TOKEN"]
     r = requests.post(f"{GRAPH}/{ig}/media", data={
-        "media_type": "REELS", "video_url": video_url,
+        "media_type": "REELS", "upload_type": "resumable",
         "caption": caption, "access_token": token})
     if not r.ok:
         raise SystemExit(f"Container error: {r.text}")
-    cid = r.json()["id"]
+    cid, uri = r.json()["id"], r.json()["uri"]
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        up = requests.post(uri, headers={
+            "Authorization": f"OAuth {token}",
+            "offset": "0", "file_size": str(size)}, data=f)
+    print("upload:", up.status_code, up.text)
+    if not up.ok:
+        raise SystemExit("Video upload failed")
     for _ in range(40):
         s = requests.get(f"{GRAPH}/{cid}", params={
             "fields": "status_code", "access_token": token}).json()
@@ -143,7 +142,7 @@ def main():
     if DRY_RUN:
         print("DRY_RUN=1, skipping upload and posting.")
         return
-    post_instagram(upload(out), item["caption"])
+    post_instagram(out, item["caption"])
     state["next"] += 1
     json.dump(state, open("posted.json", "w"))
 
