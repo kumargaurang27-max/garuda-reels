@@ -1,41 +1,57 @@
 """Hindi katha reel generator (cartoon-scene style) + Instagram auto-poster.
 
-Look copied from the reference reel:
-  * 1080x1920, 30 fps, black top bar with a two-tone title (white + gold keyword)
-  * square cartoon scene in the middle, changes with every spoken line
-    (slow zoom/pan, soft cross-fade, glowing floating particles, vignette)
-  * black bottom bar with the spoken line, key words in gold
-  * @handle watermark that hops between corners, big Instagram end card
-  * warm Hindi storyteller voice (edge-tts) with calm, continuous pacing
+Look matched to reference reel:
+- 1080x1920, 30 fps, black top bar with a two-tone title (white + gold keyword)
+- square cartoon scene in the middle, changes with every spoken line
+  (smooth zoom/pan, soft cross-fade, glowing floating particles, vignette)
+- black bottom bar with the spoken line, key words in gold
+- @handle watermark that hops between corners, big Instagram end card
+- calm, warm Hindi storyteller voice with steady pacing
 """
-import asyncio, base64, bisect, glob, json, math, os, random, re, tempfile, time, wave
+
+import asyncio
+import base64
+import bisect
+import glob
+import json
+import math
+import os
+import random
+import re
+import tempfile
+import time
+import wave
 from pathlib import Path
 from urllib.parse import quote
 
-import edge_tts, numpy as np, requests
-from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
+import edge_tts
+import numpy as np
+import requests
 from moviepy.editor import AudioFileClip, CompositeAudioClip, VideoClip
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 # ----------------------------------------------------------------- settings
 W, H, FPS = 1080, 1920, 30
 TOP_H, SC = 420, 1080            # top bar height, square scene size
-BIG = 1240                       # scene is rendered a bit larger so it can zoom/pan
+BIG = 1320                       # larger canvas so zoom + pan have clean travel
 TITLE_CY, CAPTION_CY = 210, 1690
 GOLD = (248, 176, 40)
 WHITE = (255, 255, 255)
 
-VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")   # female: hi-IN-SwaraNeural
-HANDLE = os.getenv("HANDLE", "garud_puran_vani")      # shown as @handle on the reel
-IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto")  # auto | gemini | pollinations | procedural
-TTS_PROVIDER = os.getenv("TTS_PROVIDER", "auto")      # auto | edge | gemini | gtts
-GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")    # Gemini TTS voice (e.g. Kore, Aoede = female)
+VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")       # female: hi-IN-SwaraNeural
+HANDLE = os.getenv("HANDLE", "garud_puran_vani")       # page handle on reel & end card
+IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto")   # auto | gemini | pollinations | procedural
+TTS_PROVIDER = os.getenv("TTS_PROVIDER", "auto")       # auto | edge | gemini | gtts
+GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")     # Gemini TTS voice (e.g. Kore, Aoede = female)
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DRY_RUN = os.getenv("DRY_RUN") == "1"
 GRAPH = "https://graph.facebook.com/v21.0"
 
-STYLE = ("flat 2D vector cartoon illustration, Indian village, warm earthy colours, simple "
-         "characters with round heads and small black dot eyes, soft golden light, clean shapes, "
-         "no text, no watermark, square composition")
+STYLE = (
+    "flat 2D vector cartoon illustration, Indian village, warm earthy colours, simple "
+    "characters with round heads and small black dot eyes, soft golden light, clean shapes, "
+    "no text, no watermark, square composition"
+)
 
 
 # -------------------------------------------------- Gemini model auto-picker
@@ -43,10 +59,6 @@ _models = {}
 
 
 def gemini_model(kind):
-    """Google retires model names often (gemini-2.5-flash now gives 404), so instead of a
-    hard-coded name we ask the API which models this key can use and take the newest one.
-    kind: text | image | tts.  You can still force a name with GEMINI_MODEL /
-    GEMINI_IMAGE_MODEL / GEMINI_TTS_MODEL."""
     env = {"text": "GEMINI_MODEL", "image": "GEMINI_IMAGE_MODEL", "tts": "GEMINI_TTS_MODEL"}[kind]
     if os.getenv(env):
         return os.environ[env]
@@ -55,12 +67,19 @@ def gemini_model(kind):
     key = os.environ["GEMINI_API_KEY"]
     names, token = [], None
     while True:
-        r = requests.get(f"{GEMINI_BASE}/models", headers={"x-goog-api-key": key}, timeout=30,
-                         params={"pageSize": 1000, **({"pageToken": token} if token else {})})
+        r = requests.get(
+            f"{GEMINI_BASE}/models",
+            headers={"x-goog-api-key": key},
+            timeout=30,
+            params={"pageSize": 1000, **({"pageToken": token} if token else {})},
+        )
         r.raise_for_status()
         j = r.json()
-        names += [m["name"].split("/")[-1] for m in j.get("models", [])
-                  if "generateContent" in m.get("supportedGenerationMethods", [])]
+        names += [
+            m["name"].split("/")[-1]
+            for m in j.get("models", [])
+            if "generateContent" in m.get("supportedGenerationMethods", [])
+        ]
         token = j.get("nextPageToken")
         if not token:
             break
@@ -69,17 +88,31 @@ def gemini_model(kind):
         m = re.search(r"gemini-(\d+(?:\.\d+)*)", n)
         return tuple(int(x) for x in m.group(1).split(".")) if m else (0,)
 
-    bad = ("image", "tts", "live", "audio", "omni", "robotics", "computer", "transcribe", "translate", "lite")
+    bad = (
+        "image",
+        "tts",
+        "live",
+        "audio",
+        "omni",
+        "robotics",
+        "computer",
+        "transcribe",
+        "translate",
+        "lite",
+    )
     if kind == "text":
-        c = [n for n in names if re.fullmatch(r"gemini-[\d.]+-flash", n)] or \
-            [n for n in names if "flash" in n and not any(b in n for b in bad)]
+        c = [n for n in names if re.fullmatch(r"gemini-[\d.]+-flash", n)] or [
+            n for n in names if "flash" in n and not any(b in n for b in bad)
+        ]
     elif kind == "image":
         c = [n for n in names if "image" in n and "flash" in n] or [n for n in names if "image" in n]
     else:
-        c = [n for n in names if "tts" in n and "flash" in n and "lite" not in n] or [n for n in names if "tts" in n]
+        c = [n for n in names if "tts" in n and "flash" in n and "lite" not in n] or [
+            n for n in names if "tts" in n
+        ]
     if not c:
         raise RuntimeError(f"no Gemini {kind} model available for this API key")
-    c.sort(key=lambda n: (ver(n), "preview" not in n), reverse=True)   # newest, stable first
+    c.sort(key=lambda n: (ver(n), "preview" not in n), reverse=True)
     _models[kind] = c[0]
     print(f"using Gemini {kind} model: {c[0]}")
     return c[0]
@@ -89,10 +122,14 @@ def gemini_model(kind):
 def find_font():
     if os.getenv("FONT_PATH"):
         return os.environ["FONT_PATH"]
-    for pat in ["fonts/NotoSansDevanagari*Bold*.ttf", "fonts/*.ttf",
-                "/usr/share/fonts/**/NotoSansDevanagari-Bold.ttf",
-                "/usr/share/fonts/**/NotoSansDevanagari*.ttf",
-                "C:/Windows/Fonts/Nirmala*.ttf", "/Library/Fonts/*Devanagari*.ttf"]:
+    for pat in [
+        "fonts/NotoSansDevanagari*Bold*.ttf",
+        "fonts/*.ttf",
+        "/usr/share/fonts/**/NotoSansDevanagari-Bold.ttf",
+        "/usr/share/fonts/**/NotoSansDevanagari*.ttf",
+        "C:/Windows/Fonts/Nirmala*.ttf",
+        "/Library/Fonts/*Devanagari*.ttf",
+    ]:
         hits = glob.glob(pat, recursive=True)
         if hits:
             return hits[0]
@@ -104,8 +141,12 @@ def font(size):
 
 
 def latin_font(size):
-    for p in ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "C:/Windows/Fonts/arialbd.ttf",
-              "/Library/Fonts/Arial Bold.ttf", "/System/Library/Fonts/Helvetica.ttc"]:
+    for p in [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "/Library/Fonts/Arial Bold.ttf",
+        "/System/Library/Fonts/Helvetica.ttc",
+    ]:
         if os.path.exists(p):
             return ImageFont.truetype(p, size)
     return font(size)
@@ -120,7 +161,6 @@ def norm(w):
 
 
 def text_sprite(text, highlights, size, max_lines, line_gap=1.45, maxw=W - 150):
-    """Centered white text, words listed in `highlights` in gold. Shrinks to fit max_lines."""
     hl = {norm(x) for ph in (highlights or []) for x in str(ph).split()}
     tmp = ImageDraw.Draw(Image.new("RGBA", (W, 10)))
     while True:
@@ -151,7 +191,6 @@ def text_sprite(text, highlights, size, max_lines, line_gap=1.45, maxw=W - 150):
 
 
 def auto_highlights(line):
-    """Fallback when a story has no highlight list: gold = the two longest words."""
     ws = sorted({norm(w) for w in line.split() if len(norm(w)) > 3}, key=len, reverse=True)
     return ws[:2]
 
@@ -160,23 +199,32 @@ def instagram_icon(size):
     yy, xx = np.mgrid[0:size, 0:size]
     t = np.clip((xx + (size - yy)) / (2.0 * size), 0, 1)[..., None]
     stops = np.array([(253, 200, 48), (238, 42, 123), (98, 40, 215)], dtype=float)
-    col = np.where(t < 0.5, stops[0] + (stops[1] - stops[0]) * (t * 2),
-                   stops[1] + (stops[2] - stops[1]) * ((t - 0.5) * 2))
+    col = np.where(
+        t < 0.5,
+        stops[0] + (stops[1] - stops[0]) * (t * 2),
+        stops[1] + (stops[2] - stops[1]) * ((t - 0.5) * 2),
+    )
     ic = Image.fromarray(col.astype("uint8"), "RGB").convert("RGBA")
     m = Image.new("L", (size, size), 0)
-    ImageDraw.Draw(m).rounded_rectangle((0, 0, size - 1, size - 1), radius=int(size * .26), fill=255)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, size - 1, size - 1), radius=int(size * 0.26), fill=255)
     ic.putalpha(m)
-    d, p, lw = ImageDraw.Draw(ic), int(size * .2), max(3, size // 20)
-    d.rounded_rectangle((p, p, size - p, size - p), radius=int(size * .17), outline=WHITE, width=lw)
-    c, r = size // 2, int(size * .19)
+    d, p, lw = ImageDraw.Draw(ic), int(size * 0.2), max(3, size // 20)
+    d.rounded_rectangle((p, p, size - p, size - p), radius=int(size * 0.17), outline=WHITE, width=lw)
+    c, r = size // 2, int(size * 0.19)
     d.ellipse((c - r, c - r, c + r, c + r), outline=WHITE, width=lw)
-    d.ellipse((size - p - int(size * .12), p + int(size * .05),
-               size - p - int(size * .05), p + int(size * .12)), fill=WHITE)
+    d.ellipse(
+        (
+            size - p - int(size * 0.12),
+            p + int(size * 0.05),
+            size - p - int(size * 0.05),
+            p + int(size * 0.12),
+        ),
+        fill=WHITE,
+    )
     return ic
 
 
-def handle_sprite(size=34):
-    """Small Instagram icon + @handle watermark (like the reference reel)."""
+def handle_sprite(size=32):
     f = latin_font(size)
     t = f"@{HANDLE}"
     tw = int(ImageDraw.Draw(Image.new("L", (10, 10))).textlength(t, font=f))
@@ -188,35 +236,69 @@ def handle_sprite(size=34):
 
 
 # ----------------------------------------------------------- procedural cartoon scene
-SKIES = [((255, 222, 170), (247, 160, 98)), ((250, 205, 150), (232, 120, 84)),
-         ((135, 185, 230), (252, 228, 182)), ((46, 48, 104), (206, 118, 96))]
+SKIES = [
+    ((255, 222, 170), (247, 160, 98)),
+    ((250, 205, 150), (232, 120, 84)),
+    ((135, 185, 230), (252, 228, 182)),
+    ((46, 48, 104), (206, 118, 96)),
+]
 KURTAS = [(240, 172, 44), (62, 104, 164), (182, 62, 62), (72, 142, 92), (150, 84, 160)]
 
 
 def draw_person(d, cx, gy, s, kurta, smile=True):
     skin, dark = (238, 188, 140), (28, 20, 18)
-    d.ellipse((cx - 38 * s, gy - 10 * s, cx + 38 * s, gy + 8 * s), fill=(0, 0, 0, 60) if d.im.mode == "RGBA" else (150, 110, 70))
-    for dx in (-14, 14):                                              # legs / dhoti
-        d.rounded_rectangle((cx + (dx - 11) * s, gy - 82 * s, cx + (dx + 11) * s, gy - 8 * s), radius=int(8 * s), fill=(246, 240, 228))
+    d.ellipse(
+        (cx - 38 * s, gy - 10 * s, cx + 38 * s, gy + 8 * s),
+        fill=(0, 0, 0, 60) if d.im.mode == "RGBA" else (150, 110, 70),
+    )
+    for dx in (-14, 14):
+        d.rounded_rectangle(
+            (cx + (dx - 11) * s, gy - 82 * s, cx + (dx + 11) * s, gy - 8 * s),
+            radius=int(8 * s),
+            fill=(246, 240, 228),
+        )
         d.ellipse((cx + (dx - 13) * s, gy - 16 * s, cx + (dx + 15) * s, gy), fill=dark)
-    d.rounded_rectangle((cx - 34 * s, gy - 160 * s, cx + 34 * s, gy - 70 * s), radius=int(20 * s), fill=kurta)
-    for sx in (-1, 1):                                                # arms
-        d.line((cx + sx * 32 * s, gy - 148 * s, cx + sx * 50 * s, gy - 96 * s), fill=kurta, width=int(15 * s))
-        d.ellipse((cx + sx * 50 * s - 8 * s, gy - 104 * s, cx + sx * 50 * s + 8 * s, gy - 88 * s), fill=skin)
-    d.rectangle((cx - 8 * s, gy - 176 * s, cx + 8 * s, gy - 158 * s), fill=skin)   # neck
+    d.rounded_rectangle(
+        (cx - 34 * s, gy - 160 * s, cx + 34 * s, gy - 70 * s),
+        radius=int(20 * s),
+        fill=kurta,
+    )
+    for sx in (-1, 1):
+        d.line(
+            (cx + sx * 32 * s, gy - 148 * s, cx + sx * 50 * s, gy - 96 * s),
+            fill=kurta,
+            width=int(15 * s),
+        )
+        d.ellipse(
+            (cx + sx * 50 * s - 8 * s, gy - 104 * s, cx + sx * 50 * s + 8 * s, gy - 88 * s),
+            fill=skin,
+        )
+    d.rectangle((cx - 8 * s, gy - 176 * s, cx + 8 * s, gy - 158 * s), fill=skin)
     hy = gy - 200 * s
-    d.ellipse((cx - 36 * s, hy - 38 * s, cx + 36 * s, hy + 38 * s), fill=skin)      # head
-    d.pieslice((cx - 38 * s, hy - 42 * s, cx + 38 * s, hy + 30 * s), 180, 360, fill=dark)  # hair
+    d.ellipse((cx - 36 * s, hy - 38 * s, cx + 36 * s, hy + 38 * s), fill=skin)
+    d.pieslice((cx - 38 * s, hy - 42 * s, cx + 38 * s, hy + 30 * s), 180, 360, fill=dark)
     for ex in (-13, 13):
-        d.ellipse((cx + ex * s - 3.5 * s, hy - 2 * s, cx + ex * s + 3.5 * s, hy + 6 * s), fill=dark)
+        d.ellipse(
+            (cx + ex * s - 3.5 * s, hy - 2 * s, cx + ex * s + 3.5 * s, hy + 6 * s),
+            fill=dark,
+        )
     if smile:
-        d.arc((cx - 12 * s, hy + 8 * s, cx + 12 * s, hy + 24 * s), 20, 160, fill=dark, width=max(2, int(3 * s)))
+        d.arc(
+            (cx - 12 * s, hy + 8 * s, cx + 12 * s, hy + 24 * s),
+            20,
+            160,
+            fill=dark,
+            width=max(2, int(3 * s)),
+        )
     else:
-        d.line((cx - 8 * s, hy + 18 * s, cx + 8 * s, hy + 18 * s), fill=dark, width=max(2, int(3 * s)))
+        d.line(
+            (cx - 8 * s, hy + 18 * s, cx + 8 * s, hy + 18 * s),
+            fill=dark,
+            width=max(2, int(3 * s)),
+        )
 
 
 def procedural_scene(i, n, seed):
-    """Flat village scene used when no AI image is available."""
     rng = random.Random(seed * 131 + i)
     S = BIG
     top, bot = SKIES[1] if i == n - 1 else SKIES[(i * 2 + seed) % len(SKIES)]
@@ -224,32 +306,47 @@ def procedural_scene(i, n, seed):
     sky = (np.array(top) + (np.array(bot) - np.array(top)) * y) * np.ones((S, S, 3))
     img = Image.fromarray(sky.astype("uint8"))
     d = ImageDraw.Draw(img)
-    gy = int(S * .74)
+    gy = int(S * 0.74)
     sx, sy = rng.randint(250, 950), rng.randint(150, 330)
     glow = Image.new("RGB", (S, S))
     ImageDraw.Draw(glow).ellipse((sx - 150, sy - 150, sx + 150, sy + 150), fill=(255, 235, 190))
-    img = Image.blend(img, glow.filter(ImageFilter.GaussianBlur(70)), .35)
+    img = Image.blend(img, glow.filter(ImageFilter.GaussianBlur(70)), 0.35)
     d = ImageDraw.Draw(img)
     d.ellipse((sx - 55, sy - 55, sx + 55, sy + 55), fill=(255, 240, 200))
-    for k, col in enumerate([(120, 96, 120), (92, 108, 86)]):         # hills
-        pts = [(0, gy)] + [(x, gy - 120 + k * 50 - int(70 * math.sin(x / 190 + k * 2 + seed))) for x in range(0, S + 60, 60)] + [(S, gy)]
+    for k, col in enumerate([(120, 96, 120), (92, 108, 86)]):
+        pts = (
+            [(0, gy)]
+            + [
+                (x, gy - 120 + k * 50 - int(70 * math.sin(x / 190 + k * 2 + seed)))
+                for x in range(0, S + 60, 60)
+            ]
+            + [(S, gy)]
+        )
         d.polygon(pts, fill=col)
     d.rectangle((0, gy, S, S), fill=(176, 120, 76))
     d.rectangle((0, gy, S, gy + 14), fill=(142, 94, 58))
-    hx = rng.choice([140, 760])                                       # house
+    hx = rng.choice([140, 760])
     d.rectangle((hx, gy - 330, hx + 340, gy), fill=(206, 112, 78))
-    d.polygon([(hx - 30, gy - 330), (hx + 370, gy - 330), (hx + 300, gy - 410), (hx + 40, gy - 410)], fill=(98, 56, 40))
+    d.polygon(
+        [(hx - 30, gy - 330), (hx + 370, gy - 330), (hx + 300, gy - 410), (hx + 40, gy - 410)],
+        fill=(98, 56, 40),
+    )
     d.rectangle((hx + 40, gy - 230, hx + 130, gy), fill=(52, 34, 28))
-    d.rectangle((hx + 205, gy - 250, hx + 295, gy - 160), fill=(255, 218, 130), outline=(98, 56, 40), width=8)
-    tx = S - hx - 200 if hx < 500 else 120                             # tree
+    d.rectangle(
+        (hx + 205, gy - 250, hx + 295, gy - 160),
+        fill=(255, 218, 130),
+        outline=(98, 56, 40),
+        width=8,
+    )
+    tx = S - hx - 200 if hx < 500 else 120
     d.rectangle((tx - 18, gy - 250, tx + 18, gy), fill=(92, 60, 40))
     for ox, oy, r in [(0, -300, 110), (-70, -240, 80), (70, -240, 80)]:
         d.ellipse((tx + ox - r, gy + oy - r, tx + ox + r, gy + oy + r), fill=(74, 130, 76))
-    for px in rng.sample(range(40, S - 40, 90), 2):                    # clay pots
+    for px in rng.sample(range(40, S - 40, 90), 2):
         d.ellipse((px - 26, gy + 40, px + 26, gy + 100), fill=(166, 82, 52))
     a = rng.randint(380, 560)
     draw_person(d, a, gy + 120, 1.55, rng.choice(KURTAS), smile=(i % 3 != 1))
-    if rng.random() < .65:
+    if rng.random() < 0.65:
         draw_person(d, a + rng.randint(230, 330), gy + 120, 1.4, rng.choice(KURTAS), smile=True)
     return img
 
@@ -260,10 +357,15 @@ def gen_image_gemini(prompt, path):
     if not key:
         return False
     model = gemini_model("image")
-    r = requests.post(f"{GEMINI_BASE}/models/{model}:generateContent",
-                      headers={"x-goog-api-key": key}, timeout=120,
-                      json={"contents": [{"parts": [{"text": prompt}]}],
-                            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]}})
+    r = requests.post(
+        f"{GEMINI_BASE}/models/{model}:generateContent",
+        headers={"x-goog-api-key": key},
+        timeout=120,
+        json={
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
+        },
+    )
     r.raise_for_status()
     for p in r.json()["candidates"][0]["content"]["parts"]:
         dat = p.get("inlineData") or p.get("inline_data")
@@ -274,8 +376,11 @@ def gen_image_gemini(prompt, path):
 
 
 def gen_image_pollinations(prompt, path, seed):
-    r = requests.get(f"https://image.pollinations.ai/prompt/{quote(prompt)}",
-                     params={"width": 1024, "height": 1024, "nologo": "true", "seed": seed}, timeout=120)
+    r = requests.get(
+        f"https://image.pollinations.ai/prompt/{quote(prompt)}",
+        params={"width": 1024, "height": 1024, "nologo": "true", "seed": seed},
+        timeout=120,
+    )
     if r.ok and r.headers.get("content-type", "").startswith("image"):
         Path(path).write_bytes(r.content)
         return True
@@ -283,13 +388,20 @@ def gen_image_pollinations(prompt, path, seed):
 
 
 def fetch_scene(prompt, path, seed):
-    """Returns a PIL image or None. Tries Gemini image model, then Pollinations (free, no key)."""
-    order = {"auto": ["gemini", "pollinations"], "gemini": ["gemini"],
-             "pollinations": ["pollinations"], "procedural": []}.get(IMAGE_PROVIDER, [])
+    order = {
+        "auto": ["gemini", "pollinations"],
+        "gemini": ["gemini"],
+        "pollinations": ["pollinations"],
+        "procedural": [],
+    }.get(IMAGE_PROVIDER, [])
     for prov in order:
         for _ in range(2):
             try:
-                ok = gen_image_gemini(prompt, path) if prov == "gemini" else gen_image_pollinations(prompt, path, seed)
+                ok = (
+                    gen_image_gemini(prompt, path)
+                    if prov == "gemini"
+                    else gen_image_pollinations(prompt, path, seed)
+                )
                 if ok:
                     return Image.open(path).convert("RGB")
             except Exception as e:
@@ -322,42 +434,42 @@ async def tts(text, path, rate, pitch):
 
 
 def prosody(i, n):
-    """Warm storyteller delivery. Returns (rate, pitch, pause_after_seconds).
-    Pauses are short so the narration flows like the reference reel."""
+    """Calm, warm Hindi storyteller pacing matching the reference reel."""
     if i == 0:
-        return "-4%", "+2Hz", 0.35       # curious hook
+        return "-8%", "-1Hz", 0.35
     if i == n - 1:
-        return "-8%", "+3Hz", 0.5        # friendly closing question
+        return "-10%", "+0Hz", 0.50
     if i == n - 2:
-        return "-14%", "-3Hz", 0.45      # slow, serious lesson
-    r, p = [("-9%", "+0Hz"), ("-11%", "-2Hz"), ("-7%", "+1Hz"), ("-12%", "-1Hz")][i % 4]
+        return "-14%", "-3Hz", 0.45
+    r, p = [
+        ("-10%", "-2Hz"),
+        ("-12%", "-3Hz"),
+        ("-9%", "-1Hz"),
+        ("-11%", "-2Hz"),
+    ][i % 4]
     return r, p, 0.25
 
 
-def style_hint(i, n):
-    if i == 0:
-        return "curious and energetic, pulling the listener in"
-    if i == n - 1:
-        return "warm and friendly, asking the listener a question"
-    if i == n - 2:
-        return "slow, calm and serious, like a wise elder stating the lesson"
-    return "like a warm village storyteller, calm and expressive"
-
-
 def tts_gemini(text, path, i, n):
-    """Gemini text-to-speech (uses the same GEMINI_API_KEY). Writes a .wav file.
-    Only the Hindi sentence is sent (no English instructions), because the TTS model reads
-    out anything it is given. Audio that is far too long for the sentence (extra words
-    spoken) is thrown away and generated again."""
     key = os.environ["GEMINI_API_KEY"]
     model = gemini_model("tts")
-    body = {"contents": [{"parts": [{"text": text}]}],
-            "generationConfig": {"responseModalities": ["AUDIO"],
-                                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GEMINI_VOICE}}}}}
+    body = {
+        "contents": [{"parts": [{"text": text}]}],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GEMINI_VOICE}}
+            },
+        },
+    }
     for attempt in range(5):
-        r = requests.post(f"{GEMINI_BASE}/models/{model}:generateContent",
-                          headers={"x-goog-api-key": key}, json=body, timeout=120)
-        if r.status_code == 429:                       # free-tier rate limit: wait and retry
+        r = requests.post(
+            f"{GEMINI_BASE}/models/{model}:generateContent",
+            headers={"x-goog-api-key": key},
+            json=body,
+            timeout=120,
+        )
+        if r.status_code == 429:
             time.sleep(25 * (attempt + 1))
             continue
         r.raise_for_status()
@@ -368,7 +480,7 @@ def tts_gemini(text, path, i, n):
         rate = int(m.group(1)) if m else 24000
         pcm = base64.b64decode(dat["data"])
         secs = len(pcm) / 2 / rate
-        if secs > len(text) * 0.17 + 3 and attempt < 4:  # too long = extra (English) speech
+        if secs > len(text) * 0.17 + 3 and attempt < 4:
             print(f"  line {i + 1}: audio too long ({secs:.1f}s), retrying")
             continue
         with wave.open(path, "wb") as w:
@@ -381,7 +493,8 @@ def tts_gemini(text, path, i, n):
 
 
 def tts_gtts(text, path):
-    from gtts import gTTS                              # last resort: Google Translate voice
+    from gtts import gTTS
+
     gTTS(text, lang="hi", tld="co.in").save(path)
 
 
@@ -396,11 +509,11 @@ def synth(prov, text, path, i, n):
 
 
 def make_voice(lines, tmp):
-    """One voice for the whole reel. Tries edge-tts first (free). If Microsoft refuses
-    (it often blocks GitHub servers) it switches to Gemini TTS, then gTTS, and re-records
-    every line with that same provider so the voice never changes mid-story."""
-    provs = [TTS_PROVIDER] if TTS_PROVIDER != "auto" else \
-        ["edge"] + (["gemini"] if os.getenv("GEMINI_API_KEY") else []) + ["gtts"]
+    provs = (
+        [TTS_PROVIDER]
+        if TTS_PROVIDER != "auto"
+        else ["edge"] + (["gemini"] if os.getenv("GEMINI_API_KEY") else []) + ["gtts"]
+    )
     n = len(lines)
     for prov in provs:
         try:
@@ -422,7 +535,7 @@ def make_voice(lines, tmp):
                 starts.append(t)
                 durs.append(a.duration + pause)
                 t += a.duration + pause
-            print("voice provider:", prov)
+            print("voice provider:", prov, "| voice:", VOICE)
             return clips, starts, durs
         except Exception as e:
             print(f"-> giving up on {prov} voice, trying next ({str(e)[:80]})")
@@ -430,7 +543,6 @@ def make_voice(lines, tmp):
 
 
 def make_music(path, dur, sr=22050):
-    """Original ambient drone + soft bells, synthesized (no copyright)."""
     t = np.arange(int(dur * sr)) / sr
     sig = np.zeros_like(t)
     for f, a in [(130.81, 1.0), (196.0, 0.7), (261.63, 0.5)]:
@@ -443,7 +555,9 @@ def make_music(path, dur, sr=22050):
         i = int(st * sr)
         n = min(len(t) - i, int(4 * sr))
         tt = np.arange(n) / sr
-        sig[i:i + n] += 2.2 * np.exp(-tt * 1.3) * (np.sin(2 * np.pi * f * tt) + 0.4 * np.sin(2 * np.pi * f * 2.01 * tt))
+        sig[i : i + n] += 2.2 * np.exp(-tt * 1.3) * (
+            np.sin(2 * np.pi * f * tt) + 0.4 * np.sin(2 * np.pi * f * 2.01 * tt)
+        )
     sig /= np.max(np.abs(sig))
     sig *= np.minimum(1, t / 2) * np.minimum(1, (dur - t) / 2)
     pcm = (np.repeat(sig[:, None], 2, axis=1) * 0.9 * 32767).astype("<i2")
@@ -477,66 +591,86 @@ def build_video(item, out):
 
     scenes = prepare_scenes(item, tmp)
     voice, starts, durs = make_voice(lines, tmp)
-    OUTRO, XF = 1.8, 0.4
+    OUTRO, XF = 1.8, 0.45
     speech_end = starts[-1] + durs[-1]
     total = speech_end + OUTRO
 
-    # fixed overlays
-    vig = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, v - 120) * 1.5))  # dark corners
+    vig = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, v - 120) * 1.5))
     warm = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, 255 - v * 1.2) * 0.16))
     dots = {r: soft_dot(r) for r in (3, 4, 6)}
     rng = random.Random(5)
-    parts = [(rng.uniform(0, SC), rng.uniform(0, SC), rng.uniform(35, 90), rng.choice([3, 4, 6]),
-              rng.uniform(0, 6.28)) for _ in range(34)]
+    parts = [
+        (
+            rng.uniform(0, SC),
+            rng.uniform(0, SC),
+            rng.uniform(35, 90),
+            rng.choice([3, 4, 6]),
+            rng.uniform(0, 6.28),
+        )
+        for _ in range(34)
+    ]
     mark = handle_sprite()
     ic_big, big_f = instagram_icon(200), latin_font(46)
     base = Image.new("RGB", (W, H), (0, 0, 0))
 
     def scene_frame(i, tl):
-        prog = min(1.0, max(0.0, tl / (durs[i] + XF)))
-        z = 1 + 0.10 * (prog if i % 2 == 0 else 1 - prog)
+        span = max(0.5, durs[i] + XF)
+        raw_p = min(1.0, max(0.0, tl / span))
+        prog = 0.5 - 0.5 * math.cos(math.pi * raw_p)
+        zoom_in = (i % 2 == 0)
+        z = (1.02 + 0.14 * prog) if zoom_in else (1.16 - 0.14 * prog)
         cs = SC / z
-        dx = (-30 + 60 * prog) * (1 if i % 3 else -1)
-        l = min(max((BIG - cs) / 2 + dx, 0), BIG - cs)
-        t = (BIG - cs) / 2 + 10 * math.sin(prog * 3 + i)
-        return scenes[i].resize((SC, SC), Image.BILINEAR, box=(l, t, l + cs, t + cs))
+        max_travel = max(0.0, (BIG - cs) * 0.45)
+        dir_x = 1.0 if (i % 3 != 0) else -1.0
+        dx = (-max_travel + 2.0 * max_travel * prog) * dir_x
+        dy = 22.0 * math.sin(prog * math.pi + i * 0.9)
+        l = min(max((BIG - cs) / 2.0 + dx, 0.0), BIG - cs)
+        t = min(max((BIG - cs) / 2.0 + dy, 0.0), BIG - cs)
+        return scenes[i].resize((SC, SC), Image.BICUBIC, box=(l, t, l + cs, t + cs))
 
     def frame(T):
-        T = min(T, total - 1e-3)
+        T = min(max(0.0, T), total - 1e-3)
         i = min(max(bisect.bisect_right(starts, T) - 1, 0), n - 1)
         x = T - starts[i]
         img = scene_frame(i, x)
         if i > 0 and x < XF:
-            img = Image.blend(scene_frame(i - 1, durs[i - 1] + x), img, x / XF)
+            prev_img = scene_frame(i - 1, durs[i - 1] + x)
+            img = Image.blend(prev_img, img, max(0.0, min(1.0, x / XF)))
         img.paste((255, 205, 120), (0, 0), warm)
         img.paste((0, 0, 0), (0, 0), vig)
-        for px, py, sp, r, ph in parts:                                   # glowing floating specks
+
+        for px, py, sp, r, ph in parts:
             xx = px + 28 * math.sin(T * 0.7 + ph)
             yy = (py - sp * T) % (SC + 60) - 30
             b = 0.55 + 0.45 * math.sin(T * 2.2 + ph)
             col = (int(255 * b), int(222 * b), int(150 * b))
             m = dots[r]
             img.paste(col, (int(xx - m.width / 2), int(yy - m.height / 2)), m)
-        mx = SC - mark.width - 36 if i % 2 == 0 else 36                    # watermark hops corners
+
+        mx = SC - mark.width - 36 if i % 2 == 0 else 36
         my = 30 if i % 2 == 0 else SC - mark.height - 30
         img.paste(mark, (mx, my), mark)
 
-        o = max(0.0, (T - speech_end) / OUTRO)                            # end card
+        o = max(0.0, (T - speech_end) / OUTRO)
         if o > 0:
             img = Image.blend(img, Image.new("RGB", (SC, SC), (10, 8, 8)), min(0.9, o * 0.9))
-            e = min(1, o * 1.5)
+            e = min(1.0, o * 1.5)
             ic = ic_big.copy()
             ic.putalpha(ic.getchannel("A").point(lambda v: int(v * e)))
             img.paste(ic, ((SC - 200) // 2, SC // 2 - 150), ic)
             d = ImageDraw.Draw(img)
             tx = f"@{HANDLE}"
-            d.text(((SC - d.textlength(tx, font=big_f)) / 2, SC // 2 + 90), tx, font=big_f,
-                   fill=(int(255 * e), int(255 * e), int(255 * e)))
+            d.text(
+                ((SC - d.textlength(tx, font=big_f)) / 2, SC // 2 + 90),
+                tx,
+                font=big_f,
+                fill=(int(255 * e), int(255 * e), int(255 * e)),
+            )
 
         canvas = base.copy()
         canvas.paste(img, (0, TOP_H))
         canvas.paste(title_img, (0, TITLE_CY - title_img.height // 2), title_img)
-        if o < 0.6:                                                       # caption fades in per line
+        if o < 0.6:
             c = cap_imgs[i]
             e = 1 - (1 - min(1.0, x / 0.35)) ** 3
             e *= 1 - o / 0.6
@@ -544,7 +678,7 @@ def build_video(item, out):
                 c = c.copy()
                 c.putalpha(c.getchannel("A").point(lambda v: int(v * e)))
             canvas.paste(c, (0, CAPTION_CY - c.height // 2 + int(24 * (1 - e))), c)
-        return np.array(canvas)
+        return np.ascontiguousarray(canvas, dtype=np.uint8)
 
     video = VideoClip(frame, duration=total)
 
@@ -555,51 +689,76 @@ def build_video(item, out):
     m = AudioFileClip(music_path).volumex(0.11)
     m = m.subclip(0, min(m.duration, total)).audio_fadeout(1.5)
     audio = CompositeAudioClip(voice + [m]).set_duration(total)
-    video.set_audio(audio).write_videofile(out, fps=FPS, codec="libx264", audio_codec="aac",
-                                           audio_fps=44100, audio_bitrate="128k", preset="medium",
-                                           ffmpeg_params=["-pix_fmt", "yuv420p", "-crf", "24",
-                                                          "-maxrate", "4M", "-bufsize", "8M",
-                                                          "-movflags", "+faststart"], logger=None)
+    video.set_audio(audio).write_videofile(
+        out,
+        fps=FPS,
+        codec="libx264",
+        audio_codec="aac",
+        audio_fps=44100,
+        audio_bitrate="128k",
+        preset="medium",
+        ffmpeg_params=[
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            "24",
+            "-maxrate",
+            "4M",
+            "-bufsize",
+            "8M",
+            "-movflags",
+            "+faststart",
+        ],
+        logger=None,
+    )
     print(f"reel length: {total:.0f}s, size: {os.path.getsize(out) / 1e6:.1f} MB")
 
 
 # ----------------------------------------------------------- Instagram posting
 def post_instagram(path, caption):
-    """Upload the video file straight to Instagram (no hosting needed)."""
     ig, token = os.environ["IG_USER_ID"], os.environ["IG_TOKEN"]
-    r = requests.post(f"{GRAPH}/{ig}/media", data={
-        "media_type": "REELS", "upload_type": "resumable",
-        "caption": caption, "access_token": token})
+    r = requests.post(
+        f"{GRAPH}/{ig}/media",
+        data={
+            "media_type": "REELS",
+            "upload_type": "resumable",
+            "caption": caption,
+            "access_token": token,
+        },
+    )
     if not r.ok:
         raise SystemExit(f"Container error: {r.text}")
     cid, uri = r.json()["id"], r.json()["uri"]
     size = os.path.getsize(path)
     with open(path, "rb") as f:
-        up = requests.post(uri, headers={
-            "Authorization": f"OAuth {token}",
-            "offset": "0", "file_size": str(size)}, data=f)
+        up = requests.post(
+            uri,
+            headers={"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(size)},
+            data=f,
+        )
     print("upload:", up.status_code, up.text)
     if not up.ok:
         raise SystemExit("Video upload failed")
     for _ in range(40):
-        s = requests.get(f"{GRAPH}/{cid}", params={
-            "fields": "status_code", "access_token": token}).json()
+        s = requests.get(
+            f"{GRAPH}/{cid}",
+            params={"fields": "status_code", "access_token": token},
+        ).json()
         print("status:", s)
         if s.get("status_code") == "FINISHED":
             break
         if s.get("status_code") == "ERROR":
             raise SystemExit(f"Processing failed: {s}")
         time.sleep(15)
-    r = requests.post(f"{GRAPH}/{ig}/media_publish",
-                      data={"creation_id": cid, "access_token": token})
+    r = requests.post(
+        f"{GRAPH}/{ig}/media_publish",
+        data={"creation_id": cid, "access_token": token},
+    )
     if not r.ok:
         raise SystemExit(f"Publish error: {r.text}")
     print("Published:", r.json())
 
 
-# ---------------------------------------------------------------------------
-# Story engine: 365 unique (theme x character) premises, written daily by the
-# free Gemini API. No two premises repeat within the year.
 # ---------------------------------------------------------------------------
 THEMES = [
     ("दान", "सच्चे मन से किया गया दान कभी व्यर्थ नहीं जाता"),
@@ -619,20 +778,51 @@ THEMES = [
     ("मीठी वाणी", "मीठी वाणी से बड़ा कोई आभूषण नहीं"),
 ]
 CHARACTERS = [
-    "गरीब किसान", "धनी सेठ", "युवा विद्यार्थी", "बूढ़ी दादी", "एक राजा",
-    "साधु", "लकड़हारा", "कुम्हार", "मछुआरा", "ग्वाला", "वैद्य", "शिल्पकार",
-    "सैनिक", "पुजारी", "नाविक", "बुनकर", "किसान की बेटी", "व्यापारी",
-    "मंत्री", "चरवाहा", "सुनार", "ब्राह्मण", "माली", "लोहार", "एक बच्चा",
+    "गरीब किसान",
+    "धनी सेठ",
+    "युवा विद्यार्थी",
+    "बूढ़ी दादी",
+    "एक राजा",
+    "साधु",
+    "लकड़हारा",
+    "कुम्हार",
+    "मछुआरा",
+    "ग्वाला",
+    "वैद्य",
+    "शिल्पकार",
+    "सैनिक",
+    "पुजारी",
+    "नाविक",
+    "बुनकर",
+    "किसान की बेटी",
+    "व्यापारी",
+    "मंत्री",
+    "चरवाहा",
+    "सुनार",
+    "ब्राह्मण",
+    "माली",
+    "लोहार",
+    "एक बच्चा",
 ]
-SETTINGS = ["गाँव", "नगर", "जंगल के किनारे", "नदी के तट", "पर्वत की तलहटी",
-            "मंदिर के पास", "राजदरबार", "बाज़ार", "तीर्थ मार्ग", "खेत",
-            "आश्रम", "समुद्र किनारा"]
+SETTINGS = [
+    "गाँव",
+    "नगर",
+    "जंगल के किनारे",
+    "नदी के तट",
+    "पर्वत की तलहटी",
+    "मंदिर के पास",
+    "राजदरबार",
+    "बाज़ार",
+    "तीर्थ मार्ग",
+    "खेत",
+    "आश्रम",
+    "समुद्र किनारा",
+]
 BANNED = ["नरक", "यमदूत", "खून", "यातना", "मांस", "शराब"]
 YEAR = 365
 
 
 def premise(n):
-    """Premise number n (0..364): unique theme+character pair."""
     pairs = [(t, c) for t in range(len(THEMES)) for c in range(len(CHARACTERS))]
     random.Random(2026).shuffle(pairs)
     t, c = pairs[n % YEAR]
@@ -664,63 +854,18 @@ Return ONLY JSON: {{"title": "...", "title_highlight": "...", "character": "..."
     last = None
     for _ in range(3):
         try:
-            # key goes in a header (not the URL) so it never shows up in error messages/logs
-            r = requests.post(url, headers={"x-goog-api-key": key}, timeout=90, json={
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"}})
+            r = requests.post(
+                url,
+                headers={"x-goog-api-key": key},
+                timeout=90,
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"},
+                },
+            )
             r.raise_for_status()
             text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
             data = json.loads(text.strip().strip("`").replace("json\n", "", 1))
             lines = [str(x).strip() for x in data["line_list"]]
-            ok = (6 <= len(lines) <= 10 and all(0 < len(x) <= 120 for x in lines)
-                  and all(any("\u0900" <= ch <= "\u097f" for ch in x) for x in lines)
-                  and not any(b in " ".join(lines) for b in BANNED))
-            if not ok:
-                raise ValueError("story failed checks")
-            hl = data.get("highlights")
-            scenes = data.get("scenes")
-            return {"title": str(data.get("title") or "गरुड़ पुराण कथा").strip(),
-                    "title_highlight": str(data.get("title_highlight") or "").strip(),
-                    "character": str(data.get("character") or "").strip(),
-                    "line_list": lines,
-                    "highlights": hl if isinstance(hl, list) and len(hl) == len(lines) else None,
-                    "scenes": [str(s) for s in scenes] if isinstance(scenes, list) and len(scenes) == len(lines) else None,
-                    "caption": str(data["caption"]).strip(),
-                    "meta": f"{theme} | {who} | {where}"}
-        except Exception as e:  # retry
-            last = e
-            time.sleep(3)
-    raise RuntimeError(f"Gemini story failed: {last}")
-
-
-def get_story(n):
-    key = os.getenv("GEMINI_API_KEY")
-    if key:
-        try:
-            return generate_story(n, key)
-        except Exception as e:
-            print("Gemini failed, using backup story:", e)
-    scripts = json.load(open("scripts.json", encoding="utf-8"))
-    return scripts[n % len(scripts)]
-
-
-def main():
-    state = json.load(open("posted.json", encoding="utf-8"))
-    n = state["next"]
-    item = get_story(n)
-    print("Story", n, "|", item.get("meta", "backup story"))
-    out = "reel.mp4"
-    build_video(item, out)
-    print("Video ready:", out)
-    if DRY_RUN:
-        print("DRY_RUN=1, skipping posting.")
-        return
-    post_instagram(out, item["caption"])
-    state["next"] = n + 1
-    state.setdefault("log", []).append({"n": n, "meta": item.get("meta", "backup"),
-                                         "first_line": item["line_list"][0]})
-    json.dump(state, open("posted.json", "w", encoding="utf-8"), ensure_ascii=False)
-
-
-if __name__ == "__main__":
-    main()
+            ok = (
+                6 <= len(lines) <=
