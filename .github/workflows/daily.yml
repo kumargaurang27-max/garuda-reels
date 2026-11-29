@@ -32,10 +32,12 @@ jobs:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+          SARVAM_SPEAKER: shubh
           DRY_RUN: ${{ inputs.dry_run == true && '1' || '0' }}
           HANDLE: garud_puran_vani
           VOICE: hi-IN-MadhurNeural
-          IMAGE_PROVIDER: auto
+          IMAGE_PROVIDER: procedural
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -48,3 +50,4 @@ jobs:
           git add posted.json
           git commit -m "update posted index" || true
           git push
+          
