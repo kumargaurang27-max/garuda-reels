@@ -145,10 +145,10 @@ def caption_sprite(text):
     return img, 1150 - bh // 2
 
 
-def title_sprite():
+def title_sprite(text="।। गरुड़ पुराण ।।"):
     img = Image.new("RGBA", (W, 130), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    f, t = font(64), "।। गरुड़ पुराण ।।"
+    f, t = font(64), text
     d.text(((W - d.textlength(t, font=f)) / 2, 20), t, font=f, fill=GOLD + (255,))
     return img
 
@@ -177,8 +177,22 @@ def make_particles(n=48):
              rng.uniform(2, 5), rng.uniform(0, 6.28)) for _ in range(n)]
 
 
-async def tts(text, path):
-    await edge_tts.Communicate(text, VOICE, rate="-8%").save(path)
+async def tts(text, path, rate="-8%", pitch="+0Hz"):
+    await edge_tts.Communicate(text, VOICE, rate=rate, pitch=pitch).save(path)
+
+
+def prosody(i, n):
+    """Storyteller delivery: lively hook, varied middle, solemn lesson, warm question.
+    Returns (rate, pitch, pause_after_seconds)."""
+    if i == 0:
+        return "-2%", "+3Hz", 0.8          # curious, energetic hook
+    if i == n - 1:
+        return "-6%", "+4Hz", 0.5          # friendly closing question
+    if i == n - 2:
+        return "-16%", "-4Hz", 1.0         # slow, serious lesson
+    wave_ = [("-9%", "+0Hz"), ("-12%", "-2Hz"), ("-7%", "+2Hz"), ("-13%", "-1Hz")]
+    r, p = wave_[i % 4]
+    return r, p, 0.6
 
 
 def make_music(path, dur, sr=22050):
@@ -206,21 +220,23 @@ def make_music(path, dur, sr=22050):
         w.writeframes(pcm.tobytes())
 
 
-def build_video(lines, out):
+def build_video(lines, out, title_text="।। गरुड़ पुराण ।।"):
     tmp = tempfile.mkdtemp()
     pal = random.choice(PALETTES)
     base, mandala, om = make_base(pal), make_mandala(), make_om()
-    title, glow, parts = title_sprite(), glow_array(), make_particles()
-    voices, starts, total = [], [], 0.0
+    title, glow, parts = title_sprite(title_text), glow_array(), make_particles()
+    voices, starts, pauses, total = [], [], [], 0.0
     for i, line in enumerate(lines):
         mp3 = f"{tmp}/{i}.mp3"
-        asyncio.run(tts(line, mp3))
+        rate, pitch, pause = prosody(i, len(lines))
+        asyncio.run(tts(line, mp3, rate, pitch))
         a = AudioFileClip(mp3)
         voices.append(a)
         starts.append(total)
-        total += a.duration + 0.5
+        pauses.append(pause)
+        total += a.duration + pause
 
-    def make_clip(i, line, a, s0):
+    def make_clip(i, line, a, s0, pause):
         cap, cap_y = caption_sprite(line)
 
         def frame(t):
@@ -243,10 +259,10 @@ def build_video(lines, out):
             img.paste(c, (0, cap_y), c)
             return np.array(img)
 
-        return VideoClip(frame, duration=a.duration + 0.5).set_audio(a)
+        return VideoClip(frame, duration=a.duration + pause).set_audio(a)
 
     video = concatenate_videoclips(
-        [make_clip(i, ln, a, s) for i, (ln, a, s) in enumerate(zip(lines, voices, starts))],
+        [make_clip(i, ln, a, s, p) for i, (ln, a, s, p) in enumerate(zip(lines, voices, starts, pauses))],
         method="compose")
     music_path = f"{tmp}/music.wav"
     songs = list(Path("music").glob("*.mp3"))
@@ -254,7 +270,7 @@ def build_video(lines, out):
         music_path = str(random.choice(songs))
     else:
         make_music(music_path, video.duration + 1)
-    m = AudioFileClip(music_path).volumex(0.16)
+    m = AudioFileClip(music_path).volumex(0.14)
     m = m.subclip(0, min(m.duration, video.duration))
     video = video.set_audio(CompositeAudioClip([video.audio, m]))
     video.write_videofile(out, fps=FPS, codec="libx264", audio_codec="aac",
@@ -294,19 +310,115 @@ def post_instagram(path, caption):
     print("Published:", r.json())
 
 
-def main():
+# ---------------------------------------------------------------------------
+# Story engine: 365 unique (theme x character) premises, written daily by the
+# free Gemini API. No two premises repeat within the year.
+# ---------------------------------------------------------------------------
+THEMES = [
+    ("दान", "सच्चे मन से किया गया दान कभी व्यर्थ नहीं जाता"),
+    ("कर्म", "जैसा कर्म वैसा फल, कर्म ही अंत में साथ जाते हैं"),
+    ("सत्य", "सत्य बोलने वाले का मन और जीवन दोनों हल्के रहते हैं"),
+    ("क्षमा", "क्षमा करने वाला सबसे बड़ा होता है"),
+    ("माता-पिता की सेवा", "माता-पिता की सेवा सबसे बड़ा धर्म है"),
+    ("अहंकार का अंत", "अहंकार इंसान को गिराता है, विनम्रता उठाती है"),
+    ("समय का महत्व", "बीता समय लौटकर नहीं आता, अच्छे काम आज ही करें"),
+    ("लोभ का परिणाम", "लालच इंसान से उसका सुख छीन लेता है"),
+    ("परोपकार", "दूसरों की भलाई ही सबसे बड़ा पुण्य है"),
+    ("गुरु का सम्मान", "गुरु और बड़ों का सम्मान जीवन को राह दिखाता है"),
+    ("मित्रता और विश्वास", "सच्चा मित्र और विश्वास जीवन की पूँजी हैं"),
+    ("संतोष", "संतोष से बड़ा कोई धन नहीं"),
+    ("जीवों पर दया", "हर जीव पर दया करना धर्म है"),
+    ("अतिथि सत्कार", "अतिथि का सत्कार करने वाले के घर में सुख बसता है"),
+    ("मीठी वाणी", "मीठी वाणी से बड़ा कोई आभूषण नहीं"),
+]
+CHARACTERS = [
+    "गरीब किसान", "धनी सेठ", "युवा विद्यार्थी", "बूढ़ी दादी", "एक राजा",
+    "साधु", "लकड़हारा", "कुम्हार", "मछुआरा", "ग्वाला", "वैद्य", "शिल्पकार",
+    "सैनिक", "पुजारी", "नाविक", "बुनकर", "किसान की बेटी", "व्यापारी",
+    "मंत्री", "चरवाहा", "सुनार", "ब्राह्मण", "माली", "लोहार", "एक बच्चा",
+]
+SETTINGS = ["गाँव", "नगर", "जंगल के किनारे", "नदी के तट", "पर्वत की तलहटी",
+            "मंदिर के पास", "राजदरबार", "बाज़ार", "तीर्थ मार्ग", "खेत",
+            "आश्रम", "समुद्र किनारा"]
+BANNED = ["नरक", "यमदूत", "खून", "यातना", "मांस", "शराब"]
+YEAR = 365
+
+
+def premise(n):
+    """Premise number n (0..364): unique theme+character pair."""
+    pairs = [(t, c) for t in range(len(THEMES)) for c in range(len(CHARACTERS))]
+    random.Random(2026).shuffle(pairs)
+    t, c = pairs[n % YEAR]
+    return THEMES[t], CHARACTERS[c], SETTINGS[n % len(SETTINGS)]
+
+
+def generate_story(n, key):
+    (theme, moral), who, where = premise(n)
+    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    prompt = f"""Write a short original Hindi moral story for an Instagram reel (45-60 seconds when spoken).
+Theme: {theme}. Moral: {moral}.
+Main character: {who}. Setting: {where}.
+Rules:
+- Natural spoken Hindi in Devanagari only. No English words.
+- 7 or 8 lines. Each line is ONE short sentence (under 90 characters).
+- Line 1 is a curiosity hook. Then a simple story: character, problem, turning point, result.
+- The last 2 lines: the lesson, mentioning "गरुड़ पुराण की सीख", then a short question for viewers to answer in comments.
+- Give the characters simple Indian names. Gentle and positive. NO hell, punishment, violence, death scenes, or graphic content.
+- Do not claim to quote the Garuda Purana. It is an original story inspired by its teachings.
+- Also write an Instagram caption in Hindi (2-3 short lines) and 7 hashtags mixing Hindi and English, including #गरुड़पुराण and #garudapuran.
+Return ONLY JSON: {{"line_list": ["..."], "caption": "..."}}"""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    last = None
+    for _ in range(3):
+        try:
+            r = requests.post(url, params={"key": key}, timeout=90, json={
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"}})
+            r.raise_for_status()
+            text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            data = json.loads(text.strip().strip("`").replace("json\n", "", 1))
+            lines = [str(x).strip() for x in data["line_list"]]
+            ok = (6 <= len(lines) <= 10 and all(0 < len(x) <= 130 for x in lines)
+                  and all(any("\u0900" <= ch <= "\u097f" for ch in x) for x in lines)
+                  and not any(b in " ".join(lines) for b in BANNED))
+            if not ok:
+                raise ValueError("story failed checks")
+            return {"title": "।। गरुड़ पुराण कथा ।।", "line_list": lines,
+                    "caption": str(data["caption"]).strip(),
+                    "meta": f"{theme} | {who} | {where}"}
+        except Exception as e:  # retry
+            last = e
+            time.sleep(3)
+    raise RuntimeError(f"Gemini story failed: {last}")
+
+
+def get_story(n):
+    key = os.getenv("GEMINI_API_KEY")
+    if key:
+        try:
+            return generate_story(n, key)
+        except Exception as e:
+            print("Gemini failed, using backup story:", e)
     scripts = json.load(open("scripts.json", encoding="utf-8"))
+    return scripts[n % len(scripts)]
+
+
+def main():
     state = json.load(open("posted.json"))
-    item = scripts[state["next"] % len(scripts)]
+    n = state["next"]
+    item = get_story(n)
+    print("Story", n, "|", item.get("meta", "backup story"))
     out = "reel.mp4"
-    build_video(item["line_list"], out)
+    build_video(item["line_list"], out, item.get("title", "।। गरुड़ पुराण कथा ।।"))
     print("Video ready:", out)
     if DRY_RUN:
-        print("DRY_RUN=1, skipping upload and posting.")
+        print("DRY_RUN=1, skipping posting.")
         return
     post_instagram(out, item["caption"])
-    state["next"] += 1
-    json.dump(state, open("posted.json", "w"))
+    state["next"] = n + 1
+    state.setdefault("log", []).append({"n": n, "meta": item.get("meta", "backup"),
+                                         "first_line": item["line_list"][0]})
+    json.dump(state, open("posted.json", "w"), ensure_ascii=False)
 
 
 if __name__ == "__main__":
