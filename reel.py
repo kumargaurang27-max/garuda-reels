@@ -1,13 +1,4 @@
-"""Hindi katha reel generator (cartoon-scene style) + Instagram auto-poster.
-
-Look matched to reference reel:
-- 1080x1920, 30 fps, black top bar with a two-tone title (white + gold keyword)
-- square cartoon scene in the middle, changes with every spoken line
-  (smooth zoom/pan, soft cross-fade, glowing floating particles, vignette)
-- black bottom bar with the spoken line, key words in gold
-- @handle watermark that hops between corners, big Instagram end card
-- calm, warm Hindi storyteller voice with steady pacing
-"""
+"""Hindi katha reel generator (cartoon-scene style) + Instagram auto-poster."""
 
 import asyncio
 import base64
@@ -32,27 +23,27 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 # ----------------------------------------------------------------- settings
 W, H, FPS = 1080, 1920, 30
-TOP_H, SC = 420, 1080            # top bar height, square scene size
-BIG = 1320                       # larger canvas so zoom + pan have clean travel
+TOP_H, SC = 420, 1080
+BIG = 1320
 TITLE_CY, CAPTION_CY = 210, 1690
 GOLD = (248, 176, 40)
 WHITE = (255, 255, 255)
+INK = (34, 24, 18)
 
-VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")       # female: hi-IN-SwaraNeural
-HANDLE = os.getenv("HANDLE", "garud_puran_vani")       # page handle on reel & end card
+VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")
+HANDLE = os.getenv("HANDLE", "garud_puran_vani")
 IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto")   # auto | gemini | pollinations | procedural
 TTS_PROVIDER = os.getenv("TTS_PROVIDER", "auto")       # auto | edge | gemini | gtts
-GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")     # Gemini TTS voice (e.g. Kore, Aoede = female)
+GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DRY_RUN = os.getenv("DRY_RUN") == "1"
 GRAPH = "https://graph.facebook.com/v21.0"
 
 STYLE = (
-    "flat 2D vector cartoon illustration, Indian village, warm earthy colours, simple "
-    "characters with round heads and small black dot eyes, soft golden light, clean shapes, "
+    "2D illustrated story scene in warm earthy tones, thin dark outlines, small expressive eyes, "
+    "soft golden light beam, Indian village or temple or courtyard setting, clear visual storytelling, "
     "no text, no watermark, square composition"
 )
-
 
 # -------------------------------------------------- Gemini model auto-picker
 _models = {}
@@ -89,16 +80,8 @@ def gemini_model(kind):
         return tuple(int(x) for x in m.group(1).split(".")) if m else (0,)
 
     bad = (
-        "image",
-        "tts",
-        "live",
-        "audio",
-        "omni",
-        "robotics",
-        "computer",
-        "transcribe",
-        "translate",
-        "lite",
+        "image", "tts", "live", "audio", "omni", "robotics",
+        "computer", "transcribe", "translate", "lite",
     )
     if kind == "text":
         c = [n for n in names if re.fullmatch(r"gemini-[\d.]+-flash", n)] or [
@@ -160,7 +143,7 @@ def norm(w):
     return w.strip(PUNCT)
 
 
-def text_sprite(text, highlights, size, max_lines, line_gap=1.45, maxw=W - 150):
+def text_sprite(text, highlights, size, max_lines, line_gap=1.35, maxw=W - 140):
     hl = {norm(x) for ph in (highlights or []) for x in str(ph).split()}
     tmp = ImageDraw.Draw(Image.new("RGBA", (W, 10)))
     while True:
@@ -175,7 +158,7 @@ def text_sprite(text, highlights, size, max_lines, line_gap=1.45, maxw=W - 150):
                 cur, add = 0, ww
             lines[-1].append((w, ww))
             cur += add
-        if len(lines) <= max_lines or size <= 40:
+        if len(lines) <= max_lines or size <= 38:
             break
         size -= 4
     lh = int(size * line_gap)
@@ -191,8 +174,10 @@ def text_sprite(text, highlights, size, max_lines, line_gap=1.45, maxw=W - 150):
 
 
 def auto_highlights(line):
-    ws = sorted({norm(w) for w in line.split() if len(norm(w)) > 3}, key=len, reverse=True)
-    return ws[:2]
+    skip = {"था", "थी", "थे", "है", "हैं", "और", "पर", "से", "को", "का", "की", "के", "में", "एक", "वह", "यह", "जो", "तो", "ही", "भी", "नहीं", "कहा", "बोला", "बोली"}
+    ws = [norm(w) for w in line.split() if len(norm(w)) > 2 and norm(w) not in skip]
+    ws.sort(key=len, reverse=True)
+    return ws[:1]
 
 
 def instagram_icon(size):
@@ -213,18 +198,13 @@ def instagram_icon(size):
     c, r = size // 2, int(size * 0.19)
     d.ellipse((c - r, c - r, c + r, c + r), outline=WHITE, width=lw)
     d.ellipse(
-        (
-            size - p - int(size * 0.12),
-            p + int(size * 0.05),
-            size - p - int(size * 0.05),
-            p + int(size * 0.12),
-        ),
+        (size - p - int(size * 0.12), p + int(size * 0.05), size - p - int(size * 0.05), p + int(size * 0.12)),
         fill=WHITE,
     )
     return ic
 
 
-def handle_sprite(size=32):
+def handle_sprite(size=30):
     f = latin_font(size)
     t = f"@{HANDLE}"
     tw = int(ImageDraw.Draw(Image.new("L", (10, 10))).textlength(t, font=f))
@@ -235,119 +215,124 @@ def handle_sprite(size=32):
     return img
 
 
-# ----------------------------------------------------------- procedural cartoon scene
-SKIES = [
-    ((255, 222, 170), (247, 160, 98)),
-    ((250, 205, 150), (232, 120, 84)),
-    ((135, 185, 230), (252, 228, 182)),
-    ((46, 48, 104), (206, 118, 96)),
+# --------------------------------------------------- upgraded story cartoon scene
+PALETTES = [
+    ((46, 35, 28), (118, 86, 56), (176, 114, 66), (235, 185, 110)),
+    ((34, 38, 46), (76, 84, 96), (154, 98, 62), (242, 190, 112)),
+    ((48, 34, 24), (102, 74, 48), (186, 126, 72), (248, 202, 122)),
+    ((36, 44, 38), (74, 98, 76), (164, 108, 66), (236, 188, 114)),
 ]
-KURTAS = [(240, 172, 44), (62, 104, 164), (182, 62, 62), (72, 142, 92), (150, 84, 160)]
+KURTAS = [(214, 152, 54), (72, 106, 146), (168, 76, 58), (94, 134, 92), (184, 124, 64)]
 
 
-def draw_person(d, cx, gy, s, kurta, smile=True):
-    skin, dark = (238, 188, 140), (28, 20, 18)
-    d.ellipse(
-        (cx - 38 * s, gy - 10 * s, cx + 38 * s, gy + 8 * s),
-        fill=(0, 0, 0, 60) if d.im.mode == "RGBA" else (150, 110, 70),
-    )
-    for dx in (-14, 14):
+def draw_character(d, cx, gy, s, kurta, prop=None, happy=True):
+    skin, hair = (224, 174, 126), (38, 26, 20)
+    # ground shadow
+    d.ellipse((cx - 34 * s, gy - 6 * s, cx + 34 * s, gy + 8 * s), fill=(18, 12, 8))
+    # legs with thin outline
+    for dx in (-13, 13):
         d.rounded_rectangle(
-            (cx + (dx - 11) * s, gy - 82 * s, cx + (dx + 11) * s, gy - 8 * s),
-            radius=int(8 * s),
-            fill=(246, 240, 228),
+            (cx + (dx - 9) * s, gy - 76 * s, cx + (dx + 9) * s, gy - 4 * s),
+            radius=int(6 * s),
+            fill=(216, 204, 184),
+            outline=INK,
+            width=max(2, int(3 * s)),
         )
-        d.ellipse((cx + (dx - 13) * s, gy - 16 * s, cx + (dx + 15) * s, gy), fill=dark)
+    # kurta torso
     d.rounded_rectangle(
-        (cx - 34 * s, gy - 160 * s, cx + 34 * s, gy - 70 * s),
-        radius=int(20 * s),
+        (cx - 28 * s, gy - 152 * s, cx + 28 * s, gy - 68 * s),
+        radius=int(14 * s),
         fill=kurta,
+        outline=INK,
+        width=max(2, int(3 * s)),
     )
+    # arms
     for sx in (-1, 1):
-        d.line(
-            (cx + sx * 32 * s, gy - 148 * s, cx + sx * 50 * s, gy - 96 * s),
-            fill=kurta,
-            width=int(15 * s),
-        )
+        ax1, ay1 = cx + sx * 26 * s, gy - 140 * s
+        ax2, ay2 = cx + sx * 46 * s, gy - 92 * s
+        d.line((ax1, ay1, ax2, ay2), fill=INK, width=max(4, int(14 * s)))
+        d.line((ax1, ay1, ax2, ay2), fill=kurta, width=max(2, int(9 * s)))
         d.ellipse(
-            (cx + sx * 50 * s - 8 * s, gy - 104 * s, cx + sx * 50 * s + 8 * s, gy - 88 * s),
+            (ax2 - 7 * s, ay2 - 7 * s, ax2 + 7 * s, ay2 + 7 * s),
             fill=skin,
+            outline=INK,
+            width=max(2, int(2.5 * s)),
         )
-    d.rectangle((cx - 8 * s, gy - 176 * s, cx + 8 * s, gy - 158 * s), fill=skin)
-    hy = gy - 200 * s
-    d.ellipse((cx - 36 * s, hy - 38 * s, cx + 36 * s, hy + 38 * s), fill=skin)
-    d.pieslice((cx - 38 * s, hy - 42 * s, cx + 38 * s, hy + 30 * s), 180, 360, fill=dark)
-    for ex in (-13, 13):
-        d.ellipse(
-            (cx + ex * s - 3.5 * s, hy - 2 * s, cx + ex * s + 3.5 * s, hy + 6 * s),
-            fill=dark,
-        )
-    if smile:
-        d.arc(
-            (cx - 12 * s, hy + 8 * s, cx + 12 * s, hy + 24 * s),
-            20,
-            160,
-            fill=dark,
-            width=max(2, int(3 * s)),
-        )
+    # head
+    hy = gy - 188 * s
+    d.ellipse(
+        (cx - 30 * s, hy - 32 * s, cx + 30 * s, hy + 32 * s),
+        fill=skin,
+        outline=INK,
+        width=max(2, int(3 * s)),
+    )
+    d.pieslice((cx - 31 * s, hy - 34 * s, cx + 31 * s, hy + 8 * s), 180, 360, fill=hair, outline=INK, width=max(2, int(2.5 * s)))
+    # small subtle eyes & mouth
+    for ex in (-11, 11):
+        d.ellipse((cx + ex * s - 2.5 * s, hy + 2 * s, cx + ex * s + 2.5 * s, hy + 7 * s), fill=INK)
+    if happy:
+        d.arc((cx - 8 * s, hy + 10 * s, cx + 8 * s, hy + 20 * s), 15, 165, fill=INK, width=max(2, int(2.5 * s)))
     else:
-        d.line(
-            (cx - 8 * s, hy + 18 * s, cx + 8 * s, hy + 18 * s),
-            fill=dark,
-            width=max(2, int(3 * s)),
-        )
+        d.line((cx - 7 * s, hy + 16 * s, cx + 7 * s, hy + 16 * s), fill=INK, width=max(2, int(2.5 * s)))
+
+    # optional prop in front/side
+    if prop == "pot":
+        px, py = cx + 64 * s, gy - 26 * s
+        d.ellipse((px - 22 * s, py - 24 * s, px + 22 * s, py + 24 * s), fill=(168, 92, 54), outline=INK, width=max(2, int(3 * s)))
+        d.rectangle((px - 12 * s, py - 30 * s, px + 12 * s, py - 20 * s), fill=(142, 74, 42), outline=INK, width=max(2, int(2.5 * s)))
+    elif prop == "offering":
+        ox, oy = cx + 68 * s, gy - 18 * s
+        d.ellipse((ox - 28 * s, oy - 12 * s, ox + 28 * s, oy + 12 * s), fill=(198, 152, 92), outline=INK, width=max(2, int(3 * s)))
+        d.ellipse((ox - 14 * s, oy - 18 * s, ox + 14 * s, oy - 4 * s), fill=(242, 198, 118), outline=INK, width=max(2, int(2.5 * s)))
 
 
-def procedural_scene(i, n, seed):
+def procedural_scene(i, n, seed, line_text=""):
     rng = random.Random(seed * 131 + i)
     S = BIG
-    top, bot = SKIES[1] if i == n - 1 else SKIES[(i * 2 + seed) % len(SKIES)]
-    y = np.linspace(0, 1, S)[:, None, None]
-    sky = (np.array(top) + (np.array(bot) - np.array(top)) * y) * np.ones((S, S, 3))
-    img = Image.fromarray(sky.astype("uint8"))
+    wall_c, trim_c, floor_c, glow_c = PALETTES[(i + seed) % len(PALETTES)]
+    img = Image.new("RGB", (S, S), wall_c)
     d = ImageDraw.Draw(img)
-    gy = int(S * 0.74)
-    sx, sy = rng.randint(250, 950), rng.randint(150, 330)
-    glow = Image.new("RGB", (S, S))
-    ImageDraw.Draw(glow).ellipse((sx - 150, sy - 150, sx + 150, sy + 150), fill=(255, 235, 190))
-    img = Image.blend(img, glow.filter(ImageFilter.GaussianBlur(70)), 0.35)
+
+    gy = int(S * 0.75)
+    # warm wall & floor
+    d.rectangle((0, gy, S, S), fill=floor_c)
+    d.line((0, gy, S, gy), fill=INK, width=6)
+
+    # archway / doorway / window in background
+    ax = rng.choice([260, 680, 920])
+    d.rounded_rectangle(
+        (ax - 95, gy - 340, ax + 95, gy),
+        radius=90,
+        fill=(28, 20, 16),
+        outline=INK,
+        width=6,
+    )
+
+    # warm lamp/diya with soft light beam
+    lx, ly = ax + (155 if ax < 650 else -155), gy - 210
+    beam = Image.new("RGBA", (S, S), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(beam)
+    bd.polygon([(lx, ly), (lx - 170, gy), (lx + 170, gy)], fill=glow_c + (55,))
+    bd.ellipse((lx - 110, ly - 110, lx + 110, ly + 110), fill=glow_c + (75,))
+    beam = beam.filter(ImageFilter.GaussianBlur(28))
+    img = Image.alpha_composite(img.convert("RGBA"), beam).convert("RGB")
     d = ImageDraw.Draw(img)
-    d.ellipse((sx - 55, sy - 55, sx + 55, sy + 55), fill=(255, 240, 200))
-    for k, col in enumerate([(120, 96, 120), (92, 108, 86)]):
-        pts = (
-            [(0, gy)]
-            + [
-                (x, gy - 120 + k * 50 - int(70 * math.sin(x / 190 + k * 2 + seed)))
-                for x in range(0, S + 60, 60)
-            ]
-            + [(S, gy)]
-        )
-        d.polygon(pts, fill=col)
-    d.rectangle((0, gy, S, S), fill=(176, 120, 76))
-    d.rectangle((0, gy, S, gy + 14), fill=(142, 94, 58))
-    hx = rng.choice([140, 760])
-    d.rectangle((hx, gy - 330, hx + 340, gy), fill=(206, 112, 78))
-    d.polygon(
-        [(hx - 30, gy - 330), (hx + 370, gy - 330), (hx + 300, gy - 410), (hx + 40, gy - 410)],
-        fill=(98, 56, 40),
-    )
-    d.rectangle((hx + 40, gy - 230, hx + 130, gy), fill=(52, 34, 28))
-    d.rectangle(
-        (hx + 205, gy - 250, hx + 295, gy - 160),
-        fill=(255, 218, 130),
-        outline=(98, 56, 40),
-        width=8,
-    )
-    tx = S - hx - 200 if hx < 500 else 120
-    d.rectangle((tx - 18, gy - 250, tx + 18, gy), fill=(92, 60, 40))
-    for ox, oy, r in [(0, -300, 110), (-70, -240, 80), (70, -240, 80)]:
-        d.ellipse((tx + ox - r, gy + oy - r, tx + ox + r, gy + oy + r), fill=(74, 130, 76))
-    for px in rng.sample(range(40, S - 40, 90), 2):
-        d.ellipse((px - 26, gy + 40, px + 26, gy + 100), fill=(166, 82, 52))
-    a = rng.randint(380, 560)
-    draw_person(d, a, gy + 120, 1.55, rng.choice(KURTAS), smile=(i % 3 != 1))
-    if rng.random() < 0.65:
-        draw_person(d, a + rng.randint(230, 330), gy + 120, 1.4, rng.choice(KURTAS), smile=True)
+    d.ellipse((lx - 18, ly - 12, lx + 18, ly + 12), fill=(255, 224, 130), outline=INK, width=4)
+
+    # subtle background tree / foliage through opening
+    tx = ax
+    d.rectangle((tx - 12, gy - 220, tx + 12, gy), fill=(82, 54, 36), outline=INK, width=4)
+    d.ellipse((tx - 72, gy - 310, tx + 72, gy - 170), fill=trim_c, outline=INK, width=5)
+
+    # characters based on story progression
+    has_second = (i % 2 == 1) or ("और" in line_text) or ("ने" in line_text)
+    prop1 = "offering" if ("रोटी" in line_text or "दान" in line_text or "पानी" in line_text) else ("pot" if i % 3 == 0 else None)
+    c1 = rng.randint(420, 560)
+    draw_character(d, c1, gy + 110, 1.55, KURTAS[i % len(KURTAS)], prop=prop1, happy=("दुख" not in line_text and "बंद" not in line_text))
+    if has_second:
+        c2 = c1 + rng.randint(240, 320)
+        draw_character(d, c2, gy + 110, 1.5, KURTAS[(i + 2) % len(KURTAS)], prop=None, happy=True)
+
     return img
 
 
@@ -423,7 +408,7 @@ def prepare_scenes(item, tmp):
             img = fetch_scene(full, f"{tmp}/scene{i}.png", seed + i)
             print(f"scene {i + 1}/{n}:", "AI image" if img else "procedural fallback")
         if img is None:
-            img = procedural_scene(i, n, seed)
+            img = procedural_scene(i, n, seed, lines[i])
         out.append(ImageOps.fit(img, (BIG, BIG), Image.LANCZOS))
     return out
 
@@ -434,19 +419,13 @@ async def tts(text, path, rate, pitch):
 
 
 def prosody(i, n):
-    """Calm, warm Hindi storyteller pacing matching the reference reel."""
     if i == 0:
-        return "-8%", "-1Hz", 0.35
+        return "-7%", "-1Hz", 0.35
     if i == n - 1:
-        return "-10%", "+0Hz", 0.50
+        return "-9%", "+0Hz", 0.45
     if i == n - 2:
-        return "-14%", "-3Hz", 0.45
-    r, p = [
-        ("-10%", "-2Hz"),
-        ("-12%", "-3Hz"),
-        ("-9%", "-1Hz"),
-        ("-11%", "-2Hz"),
-    ][i % 4]
+        return "-12%", "-2Hz", 0.40
+    r, p = [("-9%", "-2Hz"), ("-11%", "-2Hz"), ("-8%", "-1Hz"), ("-10%", "-2Hz")][i % 4]
     return r, p, 0.25
 
 
@@ -457,9 +436,7 @@ def tts_gemini(text, path, i, n):
         "contents": [{"parts": [{"text": text}]}],
         "generationConfig": {
             "responseModalities": ["AUDIO"],
-            "speechConfig": {
-                "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GEMINI_VOICE}}
-            },
+            "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GEMINI_VOICE}}},
         },
     }
     for attempt in range(5):
@@ -550,16 +527,16 @@ def make_music(path, dur, sr=22050):
             lfo = 0.75 + 0.25 * np.sin(2 * np.pi * (0.11 + 0.03 * h) * t + h)
             sig += a * ha * lfo * np.sin(2 * np.pi * f * h * t)
     rng = np.random.default_rng(3)
-    for st in np.arange(1.5, dur - 1, 5.5):
+    for st in np.arange(1.2, dur - 1, 4.2):
         f = rng.choice([523.25, 587.33, 659.25, 783.99])
         i = int(st * sr)
-        n = min(len(t) - i, int(4 * sr))
+        n = min(len(t) - i, int(3.5 * sr))
         tt = np.arange(n) / sr
-        sig[i : i + n] += 2.2 * np.exp(-tt * 1.3) * (
-            np.sin(2 * np.pi * f * tt) + 0.4 * np.sin(2 * np.pi * f * 2.01 * tt)
+        sig[i : i + n] += 2.4 * np.exp(-tt * 1.35) * (
+            np.sin(2 * np.pi * f * tt) + 0.35 * np.sin(2 * np.pi * f * 2.0 * tt)
         )
     sig /= np.max(np.abs(sig))
-    sig *= np.minimum(1, t / 2) * np.minimum(1, (dur - t) / 2)
+    sig *= np.minimum(1, t / 1.5) * np.minimum(1, (dur - t) / 1.5)
     pcm = (np.repeat(sig[:, None], 2, axis=1) * 0.9 * 32767).astype("<i2")
     with wave.open(path, "wb") as w:
         w.setnchannels(2)
@@ -583,11 +560,13 @@ def build_video(item, out):
     hls = item.get("highlights")
     if not (isinstance(hls, list) and len(hls) == n):
         hls = [auto_highlights(l) for l in lines]
+    else:
+        hls = [h[:1] for h in hls]
 
     title = re.sub(r"[।|]+", "", item.get("title", "गरुड़ पुराण कथा")).strip()
     t_hl = item.get("title_highlight") or title.split()[-1]
-    title_img = text_sprite(title, [t_hl], 74, 2, line_gap=1.35, maxw=W - 140)
-    cap_imgs = [text_sprite(l, hls[i], 62, 3) for i, l in enumerate(lines)]
+    title_img = text_sprite(title, [t_hl], 68, 2, line_gap=1.3, maxw=W - 140)
+    cap_imgs = [text_sprite(l, hls[i], 54, 2, line_gap=1.3, maxw=W - 130) for i, l in enumerate(lines)]
 
     scenes = prepare_scenes(item, tmp)
     voice, starts, durs = make_voice(lines, tmp)
@@ -595,65 +574,77 @@ def build_video(item, out):
     speech_end = starts[-1] + durs[-1]
     total = speech_end + OUTRO
 
-    vig = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, v - 120) * 1.5))
-    warm = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, 255 - v * 1.2) * 0.16))
+    # Group every 2 lines into a shared scene block so camera motion stays steady like reference
+    scene_group = [min(i // 2, n - 1) for i in range(n)]
+
+    vig = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, v - 125) * 1.4))
+    warm = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, 255 - v * 1.2) * 0.14))
     dots = {r: soft_dot(r) for r in (3, 4, 6)}
     rng = random.Random(5)
     parts = [
-        (
-            rng.uniform(0, SC),
-            rng.uniform(0, SC),
-            rng.uniform(35, 90),
-            rng.choice([3, 4, 6]),
-            rng.uniform(0, 6.28),
-        )
-        for _ in range(34)
+        (rng.uniform(0, SC), rng.uniform(0, SC), rng.uniform(35, 85), rng.choice([3, 4, 6]), rng.uniform(0, 6.28))
+        for _ in range(28)
     ]
-    mark = handle_sprite()
+    mark = handle_sprite(30)
     ic_big, big_f = instagram_icon(200), latin_font(46)
     base = Image.new("RGB", (W, H), (0, 0, 0))
 
-    def scene_frame(i, tl):
-        span = max(0.5, durs[i] + XF)
-        raw_p = min(1.0, max(0.0, tl / span))
+    def scene_frame(sg, tl, span):
+        raw_p = min(1.0, max(0.0, tl / max(0.5, span)))
         prog = 0.5 - 0.5 * math.cos(math.pi * raw_p)
-        zoom_in = (i % 2 == 0)
-        z = (1.02 + 0.14 * prog) if zoom_in else (1.16 - 0.14 * prog)
+        zoom_in = (sg % 2 == 0)
+        z = (1.02 + 0.12 * prog) if zoom_in else (1.14 - 0.12 * prog)
         cs = SC / z
-        max_travel = max(0.0, (BIG - cs) * 0.45)
-        dir_x = 1.0 if (i % 3 != 0) else -1.0
+        max_travel = max(0.0, (BIG - cs) * 0.4)
+        dir_x = 1.0 if (sg % 3 != 0) else -1.0
         dx = (-max_travel + 2.0 * max_travel * prog) * dir_x
-        dy = 22.0 * math.sin(prog * math.pi + i * 0.9)
+        dy = 18.0 * math.sin(prog * math.pi + sg * 0.9)
         l = min(max((BIG - cs) / 2.0 + dx, 0.0), BIG - cs)
         t = min(max((BIG - cs) / 2.0 + dy, 0.0), BIG - cs)
-        return scenes[i].resize((SC, SC), Image.BICUBIC, box=(l, t, l + cs, t + cs))
+        return scenes[sg].resize((SC, SC), Image.BICUBIC, box=(l, t, l + cs, t + cs))
 
     def frame(T):
         T = min(max(0.0, T), total - 1e-3)
         i = min(max(bisect.bisect_right(starts, T) - 1, 0), n - 1)
         x = T - starts[i]
-        img = scene_frame(i, x)
-        if i > 0 and x < XF:
-            prev_img = scene_frame(i - 1, durs[i - 1] + x)
-            img = Image.blend(prev_img, img, max(0.0, min(1.0, x / XF)))
+        sg = scene_group[i]
+
+        # compute elapsed & span within current scene group
+        g_start_idx = next(idx for idx, g in enumerate(scene_group) if g == sg)
+        g_end_idx = max(idx for idx, g in enumerate(scene_group) if g == sg)
+        g_start = starts[g_start_idx]
+        g_dur = (starts[g_end_idx] + durs[g_end_idx]) - g_start
+        img = scene_frame(sg, T - g_start, g_dur + XF)
+
+        if sg > 0 and (T - g_start) < XF:
+            prev_g = sg - 1
+            prev_start_idx = next(idx for idx, g in enumerate(scene_group) if g == prev_g)
+            prev_end_idx = max(idx for idx, g in enumerate(scene_group) if g == prev_g)
+            prev_start = starts[prev_start_idx]
+            prev_dur = (starts[prev_end_idx] + durs[prev_end_idx]) - prev_start
+            prev_img = scene_frame(prev_g, (g_start - prev_start) + (T - g_start), prev_dur + XF)
+            img = Image.blend(prev_img, img, max(0.0, min(1.0, (T - g_start) / XF)))
+
         img.paste((255, 205, 120), (0, 0), warm)
         img.paste((0, 0, 0), (0, 0), vig)
 
         for px, py, sp, r, ph in parts:
-            xx = px + 28 * math.sin(T * 0.7 + ph)
+            xx = px + 24 * math.sin(T * 0.7 + ph)
             yy = (py - sp * T) % (SC + 60) - 30
-            b = 0.55 + 0.45 * math.sin(T * 2.2 + ph)
+            b = 0.5 + 0.45 * math.sin(T * 2.1 + ph)
             col = (int(255 * b), int(222 * b), int(150 * b))
             m = dots[r]
             img.paste(col, (int(xx - m.width / 2), int(yy - m.height / 2)), m)
 
-        mx = SC - mark.width - 36 if i % 2 == 0 else 36
-        my = 30 if i % 2 == 0 else SC - mark.height - 30
+        # watermark shifts side cleanly across halves of the reel
+        right_side = (T / max(1.0, total)) < 0.55
+        mx = SC - mark.width - 34 if right_side else 34
+        my = 28
         img.paste(mark, (mx, my), mark)
 
         o = max(0.0, (T - speech_end) / OUTRO)
         if o > 0:
-            img = Image.blend(img, Image.new("RGB", (SC, SC), (10, 8, 8)), min(0.9, o * 0.9))
+            img = Image.blend(img, Image.new("RGB", (SC, SC), (10, 8, 8)), min(0.92, o * 0.92))
             e = min(1.0, o * 1.5)
             ic = ic_big.copy()
             ic.putalpha(ic.getchannel("A").point(lambda v: int(v * e)))
@@ -672,12 +663,12 @@ def build_video(item, out):
         canvas.paste(title_img, (0, TITLE_CY - title_img.height // 2), title_img)
         if o < 0.6:
             c = cap_imgs[i]
-            e = 1 - (1 - min(1.0, x / 0.35)) ** 3
+            e = 1 - (1 - min(1.0, x / 0.3)) ** 3
             e *= 1 - o / 0.6
             if e < 1:
                 c = c.copy()
                 c.putalpha(c.getchannel("A").point(lambda v: int(v * e)))
-            canvas.paste(c, (0, CAPTION_CY - c.height // 2 + int(24 * (1 - e))), c)
+            canvas.paste(c, (0, CAPTION_CY - c.height // 2 + int(18 * (1 - e))), c)
         return np.ascontiguousarray(canvas, dtype=np.uint8)
 
     video = VideoClip(frame, duration=total)
@@ -686,7 +677,8 @@ def build_video(item, out):
     music_path = str(random.choice(songs)) if songs else f"{tmp}/music.wav"
     if not songs:
         make_music(music_path, total + 1)
-    m = AudioFileClip(music_path).volumex(0.11)
+    music_vol = 0.18 if songs else 0.14
+    m = AudioFileClip(music_path).volumex(music_vol)
     m = m.subclip(0, min(m.duration, total)).audio_fadeout(1.5)
     audio = CompositeAudioClip(voice + [m]).set_duration(total)
     video.set_audio(audio).write_videofile(
@@ -698,16 +690,8 @@ def build_video(item, out):
         audio_bitrate="128k",
         preset="medium",
         ffmpeg_params=[
-            "-pix_fmt",
-            "yuv420p",
-            "-crf",
-            "24",
-            "-maxrate",
-            "4M",
-            "-bufsize",
-            "8M",
-            "-movflags",
-            "+faststart",
+            "-pix_fmt", "yuv420p", "-crf", "24",
+            "-maxrate", "4M", "-bufsize", "8M", "-movflags", "+faststart",
         ],
         logger=None,
     )
@@ -719,12 +703,7 @@ def post_instagram(path, caption):
     ig, token = os.environ["IG_USER_ID"], os.environ["IG_TOKEN"]
     r = requests.post(
         f"{GRAPH}/{ig}/media",
-        data={
-            "media_type": "REELS",
-            "upload_type": "resumable",
-            "caption": caption,
-            "access_token": token,
-        },
+        data={"media_type": "REELS", "upload_type": "resumable", "caption": caption, "access_token": token},
     )
     if not r.ok:
         raise SystemExit(f"Container error: {r.text}")
@@ -740,20 +719,14 @@ def post_instagram(path, caption):
     if not up.ok:
         raise SystemExit("Video upload failed")
     for _ in range(40):
-        s = requests.get(
-            f"{GRAPH}/{cid}",
-            params={"fields": "status_code", "access_token": token},
-        ).json()
+        s = requests.get(f"{GRAPH}/{cid}", params={"fields": "status_code", "access_token": token}).json()
         print("status:", s)
         if s.get("status_code") == "FINISHED":
             break
         if s.get("status_code") == "ERROR":
             raise SystemExit(f"Processing failed: {s}")
         time.sleep(15)
-    r = requests.post(
-        f"{GRAPH}/{ig}/media_publish",
-        data={"creation_id": cid, "access_token": token},
-    )
+    r = requests.post(f"{GRAPH}/{ig}/media_publish", data={"creation_id": cid, "access_token": token})
     if not r.ok:
         raise SystemExit(f"Publish error: {r.text}")
     print("Published:", r.json())
@@ -778,45 +751,14 @@ THEMES = [
     ("मीठी वाणी", "मीठी वाणी से बड़ा कोई आभूषण नहीं"),
 ]
 CHARACTERS = [
-    "गरीब किसान",
-    "धनी सेठ",
-    "युवा विद्यार्थी",
-    "बूढ़ी दादी",
-    "एक राजा",
-    "साधु",
-    "लकड़हारा",
-    "कुम्हार",
-    "मछुआरा",
-    "ग्वाला",
-    "वैद्य",
-    "शिल्पकार",
-    "सैनिक",
-    "पुजारी",
-    "नाविक",
-    "बुनकर",
-    "किसान की बेटी",
-    "व्यापारी",
-    "मंत्री",
-    "चरवाहा",
-    "सुनार",
-    "ब्राह्मण",
-    "माली",
-    "लोहार",
-    "एक बच्चा",
+    "गरीब किसान", "धनी सेठ", "युवा विद्यार्थी", "बूढ़ी दादी", "एक राजा",
+    "साधु", "लकड़हारा", "कुम्हार", "मछुआरा", "ग्वाला", "वैद्य", "शिल्पकार",
+    "सैनिक", "पुजारी", "नाविक", "बुनकर", "किसान की बेटी", "व्यापारी",
+    "मंत्री", "चरवाहा", "सुनार", "ब्राह्मण", "माली", "लोहार", "एक बच्चा",
 ]
 SETTINGS = [
-    "गाँव",
-    "नगर",
-    "जंगल के किनारे",
-    "नदी के तट",
-    "पर्वत की तलहटी",
-    "मंदिर के पास",
-    "राजदरबार",
-    "बाज़ार",
-    "तीर्थ मार्ग",
-    "खेत",
-    "आश्रम",
-    "समुद्र किनारा",
+    "गाँव", "नगर", "जंगल के किनारे", "नदी के तट", "पर्वत की तलहटी",
+    "मंदिर के पास", "राजदरबार", "बाज़ार", "तीर्थ मार्ग", "खेत", "आश्रम", "समुद्र किनारा",
 ]
 BANNED = ["नरक", "यमदूत", "खून", "यातना", "मांस", "शराब"]
 YEAR = 365
@@ -833,21 +775,20 @@ def generate_story(n, key):
     (theme, moral), who, where = premise(n)
     model = gemini_model("text")
     prompt = f"""Write a short original Hindi moral story for an Instagram reel (35-45 seconds when spoken),
-told like a warm village storyteller (katha). It will be shown as a cartoon video, one scene per line.
+told like a warm village storyteller (katha). It will be shown as a cartoon video.
 Theme: {theme}. Moral: {moral}.
 Main character: {who}. Setting: {where}.
 Rules:
 - Natural spoken Hindi in Devanagari only. No English words in the story lines.
-- 8 or 9 lines. Each line is ONE short sentence (under 80 characters).
+- 7 or 8 lines. Each line is ONE short sentence (under 65 characters).
 - Line 1 is a curiosity hook or a direct question to the viewer. Then a simple story: character, problem, turning point, result.
 - The last 2 lines: the lesson, mentioning "गरुड़ पुराण की सीख", then a short question for viewers to answer in comments.
 - Give the characters simple Indian names. Gentle and positive. NO hell, punishment, violence, death scenes, or graphic content.
 - Do not claim to quote the Garuda Purana. It is an original story inspired by its teachings.
-- "title": a catchy Hindi title of 2-4 words about the lesson. "title_highlight": the 1 word of the title to show in gold.
-- "highlights": for EVERY line, a list of 1-3 important words copied exactly from that line (they are shown in gold).
+- "title": a catchy Hindi title of 2-3 words about the lesson. "title_highlight": the 1 word of the title to show in gold.
+- "highlights": for EVERY line, a list of 1 important word copied exactly from that line (shown in gold).
 - "character": ONE English sentence describing how the main characters look (age, clothes colours, hair) so every picture matches.
-- "scenes": for EVERY line, ONE English sentence describing the picture for that line (who, where, what they do, mood).
-  Show the characters from a distance in a village/temple/forest setting. No text in the picture.
+- "scenes": for EVERY line, ONE English sentence describing the picture for that line (who, where, what they do, mood). No text in the picture.
 - Also write an Instagram caption in Hindi (2-3 short lines) and 7 hashtags mixing Hindi and English, including #गरुड़पुराण and #garudapuran.
 Return ONLY JSON: {{"title": "...", "title_highlight": "...", "character": "...", "line_list": ["..."], "highlights": [["..."]], "scenes": ["..."], "caption": "..."}}"""
     url = f"{GEMINI_BASE}/models/{model}:generateContent"
