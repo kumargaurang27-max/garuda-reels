@@ -21,6 +21,9 @@ import requests
 from moviepy.editor import AudioFileClip, CompositeAudioClip, VideoClip
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
+from scenes import make_scene as draw_scene
+from scenes import story_profile
+
 # ----------------------------------------------------------------- settings
 W, H, FPS = 1080, 1920, 30
 TOP_H, SC = 420, 1080
@@ -32,8 +35,10 @@ INK = (32, 22, 16)
 
 VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")
 HANDLE = os.getenv("HANDLE", "garud_puran_vani")
-IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto")   # auto | gemini | pollinations | procedural
-TTS_PROVIDER = os.getenv("TTS_PROVIDER", "auto")       # auto | edge | gemini | gtts
+IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "procedural")   # procedural (default) | auto | gemini | pollinations
+TTS_PROVIDER = os.getenv("TTS_PROVIDER", "auto")       # auto | sarvam | gemini | edge | gtts
+SARVAM_SPEAKER = os.getenv("SARVAM_SPEAKER", "shubh")   # male: shubh, rehan, soham, mohit | female: priya, roopa, kavitha, rupali
+SARVAM_MODEL = os.getenv("SARVAM_MODEL", "bulbul:v3")
 GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DRY_RUN = os.getenv("DRY_RUN") == "1"
@@ -173,12 +178,23 @@ def text_sprite(text, highlights, size, max_lines, line_gap=1.35, maxw=W - 140):
     return img
 
 
+KEYWORDS = {
+    "दान", "कर्म", "सच", "सत्य", "क्षमा", "माफ़ी", "धैर्य", "साहस", "मेहनत", "परिश्रम", "ईमानदारी",
+    "विनम्रता", "संतोष", "लोभ", "लालच", "अहंकार", "घमंड", "प्रेम", "दया", "सेवा", "भक्ति", "मित्र",
+    "विश्वास", "समय", "पुण्य", "धर्म", "वचन", "वादा", "आशीर्वाद", "धन", "सुख", "शांति", "मदद", "गरुड़",
+}
+
+
 def auto_highlights(line):
     skip = {
-        "था", "थी", "थे", "है", "हैं", "और", "पर", "से", "को", "का", "की", "के",
-        "में", "एक", "वह", "यह", "जो", "तो", "ही", "भी", "नहीं", "कहा", "बोला", "बोली",
+        "था", "थी", "थे", "है", "हैं", "और", "पर", "से", "को", "का", "की", "के", "में", "एक", "वह",
+        "यह", "जो", "तो", "ही", "भी", "नहीं", "कहा", "बोला", "बोली", "कमेंट", "बताइए", "लिखिए",
     }
-    ws = [norm(w) for w in line.split() if len(norm(w)) > 2 and norm(w) not in skip]
+    ws = [norm(w) for w in line.split()]
+    for w in ws:
+        if w in KEYWORDS:
+            return [w]
+    ws = [w for w in ws if len(w) > 2 and w not in skip]
     ws.sort(key=len, reverse=True)
     return ws[:1]
 
@@ -405,23 +421,24 @@ def fallback_prompts(lines, char_desc):
 
 
 def prepare_scenes(item, tmp):
+    """One picture for every two story lines (that is how the video uses them)."""
     lines = item["line_list"]
     n = len(lines)
-    prompts = (
-        item.get("scenes")
-        if len(item.get("scenes") or []) == n
-        else fallback_prompts(lines, item.get("character", ""))
-    )
+    groups = [lines[i : i + 2] for i in range(0, n, 2)]
+    ng = len(groups)
+    prof = story_profile(lines)
+    prompts = item.get("scenes") if len(item.get("scenes") or []) == n else None
     seed = int(time.time()) % 1000
     out = []
-    for i in range(n):
+    for g in range(ng):
         img = None
         if IMAGE_PROVIDER != "procedural":
-            full = f"{prompts[i]}. Style: {STYLE}. Same characters as before: {item.get('character', '')}"
-            img = fetch_scene(full, f"{tmp}/scene{i}.png", seed + i)
-            print(f"scene {i + 1}/{n}:", "AI image" if img else "procedural fallback")
+            what = " ".join(prompts[2 * g : 2 * g + 2]) if prompts else " ".join(groups[g])
+            full = f"Illustrated scene for this Hindi moral story moment: {what}. Style: {STYLE}. Characters: {item.get('character', '')}"
+            img = fetch_scene(full, f"{tmp}/scene{g}.png", seed + g)
+            print(f"scene {g + 1}/{ng}:", "AI image" if img else "drawn scene")
         if img is None:
-            img = procedural_scene(i, n, seed, lines[i])
+            img = draw_scene(prof, g, ng, " ".join(groups[g]))
         out.append(ImageOps.fit(img, (BIG, BIG), Image.LANCZOS))
     return out
 
@@ -482,6 +499,36 @@ def tts_gemini(text, path, i, n):
     raise RuntimeError("Gemini TTS failed")
 
 
+def tts_sarvam(text, path, i, n):
+    """Sarvam Bulbul: Hindi-first, expressive voice (free signup credits, then paid)."""
+    key = os.environ["SARVAM_API_KEY"]
+    pace = 1.0 if i == 0 else (0.9 if i >= n - 2 else 0.95)
+    base = {"text": text, "model": SARVAM_MODEL, "speaker": SARVAM_SPEAKER, "pace": pace}
+    last = None
+    for field in ("target_language_code", "language_code"):      # docs show both names
+        r = requests.post(
+            "https://api.sarvam.ai/text-to-speech",
+            headers={"api-subscription-key": key, "Content-Type": "application/json"},
+            json={**base, field: "hi-IN"},
+            timeout=90,
+        )
+        if r.status_code == 429:
+            time.sleep(5)
+            r = requests.post(
+                "https://api.sarvam.ai/text-to-speech",
+                headers={"api-subscription-key": key, "Content-Type": "application/json"},
+                json={**base, field: "hi-IN"},
+                timeout=90,
+            )
+        if r.ok:
+            Path(path).write_bytes(base64.b64decode("".join(r.json()["audios"])))
+            return
+        last = f"{r.status_code} {r.text[:150]}"
+        if r.status_code != 422:
+            break
+    raise RuntimeError(f"Sarvam TTS failed: {last}")
+
+
 def tts_gtts(text, path):
     from gtts import gTTS
 
@@ -494,389 +541,5 @@ def synth(prov, text, path, i, n):
         asyncio.run(tts(text, path, rate, pitch))
     elif prov == "gemini":
         tts_gemini(text, path, i, n)
-    else:
-        tts_gtts(text, path)
-
-
-def make_voice(lines, tmp):
-    provs = (
-        [TTS_PROVIDER]
-        if TTS_PROVIDER != "auto"
-        else ["edge"] + (["gemini"] if os.getenv("GEMINI_API_KEY") else []) + ["gtts"]
-    )
-    n = len(lines)
-    for prov in provs:
-        try:
-            clips, starts, durs, t = [], [], [], 0.0
-            for i, line in enumerate(lines):
-                path = f"{tmp}/v{i}_{prov}.{'wav' if prov == 'gemini' else 'mp3'}"
-                for attempt in range(2 if prov == "edge" else 3):
-                    try:
-                        synth(prov, line, path, i, n)
-                        break
-                    except Exception as e:
-                        print(f"{prov} voice failed on line {i + 1}: {str(e)[:100]}")
-                        if attempt == (1 if prov == "edge" else 2):
-                            raise
-                        time.sleep(2)
-                a = AudioFileClip(path)
-                pause = prosody(i, n)[2]
-                clips.append(a.set_start(t))
-                starts.append(t)
-                durs.append(a.duration + pause)
-                t += a.duration + pause
-            print("voice provider:", prov, "| voice:", VOICE)
-            return clips, starts, durs
-        except Exception as e:
-            print(f"-> giving up on {prov} voice, trying next ({str(e)[:80]})")
-    raise RuntimeError("All voice providers failed")
-
-
-def make_music(path, dur, sr=22050):
-    t = np.arange(int(dur * sr)) / sr
-    sig = np.zeros_like(t)
-    for f, a in [(130.81, 1.0), (196.0, 0.7), (261.63, 0.5)]:
-        for h, ha in [(1, 1), (2, 0.5), (3, 0.35), (4, 0.2), (5, 0.12)]:
-            lfo = 0.75 + 0.25 * np.sin(2 * np.pi * (0.11 + 0.03 * h) * t + h)
-            sig += a * ha * lfo * np.sin(2 * np.pi * f * h * t)
-    rng = np.random.default_rng(3)
-    for st in np.arange(1.2, dur - 1, 4.2):
-        f = rng.choice([523.25, 587.33, 659.25, 783.99])
-        i = int(st * sr)
-        n = min(len(t) - i, int(3.5 * sr))
-        tt = np.arange(n) / sr
-        sig[i : i + n] += 2.4 * np.exp(-tt * 1.35) * (
-            np.sin(2 * np.pi * f * tt) + 0.35 * np.sin(2 * np.pi * f * 2.0 * tt)
-        )
-    sig /= np.max(np.abs(sig))
-    sig *= np.minimum(1, t / 1.5) * np.minimum(1, (dur - t) / 1.5)
-    pcm = (np.repeat(sig[:, None], 2, axis=1) * 0.9 * 32767).astype("<i2")
-    with wave.open(path, "wb") as w:
-        w.setnchannels(2)
-        w.setsampwidth(2)
-        w.setframerate(sr)
-        w.writeframes(pcm.tobytes())
-
-
-# --------------------------------------------------------------------- video
-def soft_dot(r):
-    s = r * 7
-    m = Image.new("L", (s, s), 0)
-    ImageDraw.Draw(m).ellipse((s / 2 - r, s / 2 - r, s / 2 + r, s / 2 + r), fill=255)
-    return m.filter(ImageFilter.GaussianBlur(r * 0.9))
-
-
-def build_video(item, out):
-    tmp = tempfile.mkdtemp()
-    lines = item["line_list"]
-    n = len(lines)
-    hls = item.get("highlights")
-    if not (isinstance(hls, list) and len(hls) == n):
-        hls = [auto_highlights(l) for l in lines]
-    else:
-        hls = [h[:1] for h in hls]
-
-    title = re.sub(r"[।|]+", "", item.get("title", "गरुड़ पुराण कथा")).strip()
-    t_hl = item.get("title_highlight") or title.split()[-1]
-    title_img = text_sprite(title, [t_hl], 68, 2, line_gap=1.3, maxw=W - 140)
-    cap_imgs = [text_sprite(l, hls[i], 54, 2, line_gap=1.3, maxw=W - 130) for i, l in enumerate(lines)]
-
-    scenes = prepare_scenes(item, tmp)
-    voice, starts, durs = make_voice(lines, tmp)
-    OUTRO, XF = 1.8, 0.45
-    speech_end = starts[-1] + durs[-1]
-    total = speech_end + OUTRO
-
-    scene_group = [min(i // 2, len(scenes) - 1) for i in range(n)]
-
-    vig = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, v - 125) * 1.4))
-    warm = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, 255 - v * 1.2) * 0.14))
-    dots = {r: soft_dot(r) for r in (3, 4, 6)}
-    rng = random.Random(5)
-    parts = [
-        (rng.uniform(0, SC), rng.uniform(0, SC), rng.uniform(35, 85), rng.choice([3, 4, 6]), rng.uniform(0, 6.28))
-        for _ in range(28)
-    ]
-    mark = handle_sprite(30)
-    ic_big, big_f = instagram_icon(200), latin_font(46)
-    base = Image.new("RGB", (W, H), (0, 0, 0))
-
-    def scene_frame(sg, tl, span):
-        raw_p = min(1.0, max(0.0, tl / max(0.5, span)))
-        prog = 0.5 - 0.5 * math.cos(math.pi * raw_p)
-        zoom_in = (sg % 2 == 0)
-        z = (1.02 + 0.12 * prog) if zoom_in else (1.14 - 0.12 * prog)
-        cs = SC / z
-        max_travel = max(0.0, (BIG - cs) * 0.4)
-        dir_x = 1.0 if (sg % 3 != 0) else -1.0
-        dx = (-max_travel + 2.0 * max_travel * prog) * dir_x
-        dy = 18.0 * math.sin(prog * math.pi + sg * 0.9)
-        l = min(max((BIG - cs) / 2.0 + dx, 0.0), BIG - cs)
-        t = min(max((BIG - cs) / 2.0 + dy, 0.0), BIG - cs)
-        return scenes[sg].resize((SC, SC), Image.BICUBIC, box=(l, t, l + cs, t + cs))
-
-    def frame(T):
-        T = min(max(0.0, T), total - 1e-3)
-        i = min(max(bisect.bisect_right(starts, T) - 1, 0), n - 1)
-        x = T - starts[i]
-        sg = scene_group[i]
-
-        g_start_idx = next(idx for idx, g in enumerate(scene_group) if g == sg)
-        g_end_idx = max(idx for idx, g in enumerate(scene_group) if g == sg)
-        g_start = starts[g_start_idx]
-        g_dur = (starts[g_end_idx] + durs[g_end_idx]) - g_start
-        img = scene_frame(sg, T - g_start, g_dur + XF)
-
-        if sg > 0 and (T - g_start) < XF:
-            prev_g = sg - 1
-            prev_start_idx = next(idx for idx, g in enumerate(scene_group) if g == prev_g)
-            prev_end_idx = max(idx for idx, g in enumerate(scene_group) if g == prev_g)
-            prev_start = starts[prev_start_idx]
-            prev_dur = (starts[prev_end_idx] + durs[prev_end_idx]) - prev_start
-            prev_img = scene_frame(prev_g, (g_start - prev_start) + (T - g_start), prev_dur + XF)
-            img = Image.blend(prev_img, img, max(0.0, min(1.0, (T - g_start) / XF)))
-
-        img.paste((255, 205, 120), (0, 0), warm)
-        img.paste((0, 0, 0), (0, 0), vig)
-
-        for px, py, sp, r, ph in parts:
-            xx = px + 24 * math.sin(T * 0.7 + ph)
-            yy = (py - sp * T) % (SC + 60) - 30
-            b = 0.5 + 0.45 * math.sin(T * 2.1 + ph)
-            col = (int(255 * b), int(222 * b), int(150 * b))
-            m = dots[r]
-            img.paste(col, (int(xx - m.width / 2), int(yy - m.height / 2)), m)
-
-        right_side = (T / max(1.0, total)) < 0.55
-        mx = SC - mark.width - 34 if right_side else 34
-        my = 28
-        img.paste(mark, (mx, my), mark)
-
-        o = max(0.0, (T - speech_end) / OUTRO)
-        if o > 0:
-            img = Image.blend(img, Image.new("RGB", (SC, SC), (10, 8, 8)), min(0.92, o * 0.92))
-            e = min(1.0, o * 1.5)
-            ic = ic_big.copy()
-            ic.putalpha(ic.getchannel("A").point(lambda v: int(v * e)))
-            img.paste(ic, ((SC - 200) // 2, SC // 2 - 150), ic)
-            d = ImageDraw.Draw(img)
-            tx = f"@{HANDLE}"
-            d.text(
-                ((SC - d.textlength(tx, font=big_f)) / 2, SC // 2 + 90),
-                tx,
-                font=big_f,
-                fill=(int(255 * e), int(255 * e), int(255 * e)),
-            )
-
-        canvas = base.copy()
-        canvas.paste(img, (0, TOP_H))
-        canvas.paste(title_img, (0, TITLE_CY - title_img.height // 2), title_img)
-        if o < 0.6:
-            c = cap_imgs[i]
-            e = 1 - (1 - min(1.0, x / 0.3)) ** 3
-            e *= 1 - o / 0.6
-            if e < 1:
-                c = c.copy()
-                c.putalpha(c.getchannel("A").point(lambda v: int(v * e)))
-            canvas.paste(c, (0, CAPTION_CY - c.height // 2 + int(18 * (1 - e))), c)
-        return np.ascontiguousarray(canvas, dtype=np.uint8)
-
-    video = VideoClip(frame, duration=total)
-
-    songs = list(Path("music").glob("*.mp3"))
-    music_path = str(random.choice(songs)) if songs else f"{tmp}/music.wav"
-    if not songs:
-        make_music(music_path, total + 1)
-    music_vol = 0.18 if songs else 0.14
-    m = AudioFileClip(music_path).volumex(music_vol)
-    m = m.subclip(0, min(m.duration, total)).audio_fadeout(1.5)
-    audio = CompositeAudioClip(voice + [m]).set_duration(total)
-    video.set_audio(audio).write_videofile(
-        out,
-        fps=FPS,
-        codec="libx264",
-        audio_codec="aac",
-        audio_fps=44100,
-        audio_bitrate="128k",
-        preset="medium",
-        ffmpeg_params=[
-            "-pix_fmt", "yuv420p", "-crf", "24",
-            "-maxrate", "4M", "-bufsize", "8M", "-movflags", "+faststart",
-        ],
-        logger=None,
-    )
-    print(f"reel length: {total:.0f}s, size: {os.path.getsize(out) / 1e6:.1f} MB")
-
-
-# ----------------------------------------------------------- Instagram posting
-def post_instagram(path, caption):
-    ig, token = os.environ["IG_USER_ID"], os.environ["IG_TOKEN"]
-    r = requests.post(
-        f"{GRAPH}/{ig}/media",
-        data={"media_type": "REELS", "upload_type": "resumable", "caption": caption, "access_token": token},
-    )
-    if not r.ok:
-        raise SystemExit(f"Container error: {r.text}")
-    cid, uri = r.json()["id"], r.json()["uri"]
-    size = os.path.getsize(path)
-    with open(path, "rb") as f:
-        up = requests.post(
-            uri,
-            headers={"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(size)},
-            data=f,
-        )
-    print("upload:", up.status_code, up.text)
-    if not up.ok:
-        raise SystemExit("Video upload failed")
-    for _ in range(40):
-        s = requests.get(f"{GRAPH}/{cid}", params={"fields": "status_code", "access_token": token}).json()
-        print("status:", s)
-        if s.get("status_code") == "FINISHED":
-            break
-        if s.get("status_code") == "ERROR":
-            raise SystemExit(f"Processing failed: {s}")
-        time.sleep(15)
-    r = requests.post(f"{GRAPH}/{ig}/media_publish", data={"creation_id": cid, "access_token": token})
-    if not r.ok:
-        raise SystemExit(f"Publish error: {r.text}")
-    print("Published:", r.json())
-
-
-# ---------------------------------------------------------------------------
-THEMES = [
-    ("दान", "सच्चे मन से किया गया दान कभी व्यर्थ नहीं जाता"),
-    ("कर्म", "जैसा कर्म वैसा फल, कर्म ही अंत में साथ जाते हैं"),
-    ("सत्य", "सत्य बोलने वाले का मन और जीवन दोनों हल्के रहते हैं"),
-    ("क्षमा", "क्षमा करने वाला सबसे बड़ा होता है"),
-    ("माता-पिता की सेवा", "माता-पिता की सेवा सबसे बड़ा धर्म है"),
-    ("अहंकार का अंत", "अहंकार इंसान को गिराता है, विनम्रता उठाती है"),
-    ("समय का महत्व", "बीता समय लौटकर नहीं आता, अच्छे काम आज ही करें"),
-    ("लोभ का परिणाम", "लालच इंसान से उसका सुख छीन लेता है"),
-    ("परोपकार", "दूसरों की भलाई ही सबसे बड़ा पुण्य है"),
-    ("गुरु का सम्मान", "गुरु और बड़ों का सम्मान जीवन को राह दिखाता है"),
-    ("मित्रता और विश्वास", "सच्चा मित्र और विश्वास जीवन की पूँजी हैं"),
-    ("संतोष", "संतोष से बड़ा कोई धन नहीं"),
-    ("जीवों पर दया", "हर जीव पर दया करना धर्म है"),
-    ("अतिथि सत्कार", "अतिथि का सत्कार करने वाले के घर में सुख बसता है"),
-    ("मीठी वाणी", "मीठी वाणी से बड़ा कोई आभूषण नहीं"),
-]
-CHARACTERS = [
-    "गरीब किसान", "धनी सेठ", "युवा विद्यार्थी", "बूढ़ी दादी", "एक राजा",
-    "साधु", "लकड़हारा", "कुम्हार", "मछुआरा", "ग्वाला", "वैद्य", "शिल्पकार",
-    "सैनिक", "पुजारी", "नाविक", "बुनकर", "किसान की बेटी", "व्यापारी",
-    "मंत्री", "चरवाहा", "सुनार", "ब्राह्मण", "माली", "लोहार", "एक बच्चा",
-]
-SETTINGS = [
-    "गाँव", "नगर", "जंगल के किनारे", "नदी के तट", "पर्वत की तलहटी",
-    "मंदिर के पास", "राजदरबार", "बाज़ार", "तीर्थ मार्ग", "खेत", "आश्रम", "समुद्र किनारा",
-]
-BANNED = ["नरक", "यमदूत", "खून", "यातना", "मांस", "शराब"]
-YEAR = 365
-
-
-def premise(n):
-    pairs = [(t, c) for t in range(len(THEMES)) for c in range(len(CHARACTERS))]
-    random.Random(2026).shuffle(pairs)
-    t, c = pairs[n % YEAR]
-    return THEMES[t], CHARACTERS[c], SETTINGS[n % len(SETTINGS)]
-
-
-def generate_story(n, key):
-    (theme, moral), who, where = premise(n)
-    model = gemini_model("text")
-    prompt = f"""Write a short original Hindi moral story for an Instagram reel (35-45 seconds when spoken),
-told like a warm village storyteller (katha). It will be shown as a cartoon video.
-Theme: {theme}. Moral: {moral}.
-Main character: {who}. Setting: {where}.
-Rules:
-- Natural spoken Hindi in Devanagari only. No English words in the story lines.
-- 7 or 8 lines. Each line is ONE short sentence (under 65 characters).
-- Line 1 is a curiosity hook or a direct question to the viewer. Then a simple story: character, problem, turning point, result.
-- The last 2 lines: the lesson, mentioning "गरुड़ पुराण की सीख", then a short question for viewers to answer in comments.
-- Give the characters simple Indian names. Gentle and positive. NO hell, punishment, violence, death scenes, or graphic content.
-- Do not claim to quote the Garuda Purana. It is an original story inspired by its teachings.
-- "title": a catchy Hindi title of 2-3 words about the lesson. "title_highlight": the 1 word of the title to show in gold.
-- "highlights": for EVERY line, a list of 1 important word copied exactly from that line (shown in gold).
-- "character": ONE English sentence describing how the main characters look (age, clothes colours, hair) so every picture matches.
-- "scenes": for EVERY line, ONE English sentence describing the picture for that line (who, where, what they do, mood). No text in the picture.
-- Also write an Instagram caption in Hindi (2-3 short lines) and 7 hashtags mixing Hindi and English, including #गरुड़पुराण and #garudapuran.
-Return ONLY JSON: {{"title": "...", "title_highlight": "...", "character": "...", "line_list": ["..."], "highlights": [["..."]], "scenes": ["..."], "caption": "..."}}"""
-    url = f"{GEMINI_BASE}/models/{model}:generateContent"
-    last = None
-    for _ in range(3):
-        try:
-            r = requests.post(
-                url,
-                headers={"x-goog-api-key": key},
-                timeout=90,
-                json={
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"},
-                },
-            )
-            r.raise_for_status()
-            text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
-            data = json.loads(text.strip().strip("`").replace("json\n", "", 1))
-            lines = [str(x).strip() for x in data["line_list"]]
-            ok = (
-                6 <= len(lines) <= 10
-                and all(0 < len(x) <= 120 for x in lines)
-                and all(any("\u0900" <= ch <= "\u097f" for ch in x) for x in lines)
-                and not any(b in " ".join(lines) for b in BANNED)
-            )
-            if not ok:
-                raise ValueError("story failed checks")
-            hl = data.get("highlights")
-            scenes = data.get("scenes")
-            return {
-                "title": str(data.get("title") or "गरुड़ पुराण कथा").strip(),
-                "title_highlight": str(data.get("title_highlight") or "").strip(),
-                "character": str(data.get("character") or "").strip(),
-                "line_list": lines,
-                "highlights": hl if isinstance(hl, list) and len(hl) == len(lines) else None,
-                "scenes": (
-                    [str(s) for s in scenes]
-                    if isinstance(scenes, list) and len(scenes) == len(lines)
-                    else None
-                ),
-                "caption": str(data["caption"]).strip(),
-                "meta": f"{theme} | {who} | {where}",
-            }
-        except Exception as e:
-            last = e
-            time.sleep(3)
-    raise RuntimeError(f"Gemini story failed: {last}")
-
-
-def get_story(n):
-    key = os.getenv("GEMINI_API_KEY")
-    if key:
-        try:
-            return generate_story(n, key)
-        except Exception as e:
-            print("Gemini failed, using backup story:", e)
-    scripts = json.load(open("scripts.json", encoding="utf-8"))
-    return scripts[n % len(scripts)]
-
-
-def main():
-    state = json.load(open("posted.json", encoding="utf-8"))
-    n = state["next"]
-    item = get_story(n)
-    print("Story", n, "|", item.get("meta", "backup story"))
-    out = "reel.mp4"
-    build_video(item, out)
-    print("Video ready:", out)
-    if DRY_RUN:
-        print("DRY_RUN=1, skipping posting.")
-        return
-    post_instagram(out, item["caption"])
-    state["next"] = n + 1
-    state.setdefault("log", []).append(
-        {"n": n, "meta": item.get("meta", "backup"), "first_line": item["line_list"][0]}
-    )
-    json.dump(state, open("posted.json", "w", encoding="utf-8"), ensure_ascii=False)
-
-
-if __name__ == "__main__":
-    main()
+    elif prov == "sarvam":
+        tts_sa
