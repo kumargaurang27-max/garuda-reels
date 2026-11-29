@@ -25,7 +25,7 @@ GOLD = (248, 176, 40)
 WHITE = (255, 255, 255)
 
 VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")   # female: hi-IN-SwaraNeural
-HANDLE = os.getenv("HANDLE", "katha.rahasya_")      # shown as @handle on the reel
+HANDLE = os.getenv("HANDLE", "garud_puran_vani")      # shown as @handle on the reel
 IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto")  # auto | gemini | pollinations | procedural
 TTS_PROVIDER = os.getenv("TTS_PROVIDER", "auto")      # auto | edge | gemini | gtts
 GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")    # Gemini TTS voice (e.g. Kore, Aoede = female)
