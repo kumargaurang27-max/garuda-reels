@@ -37,6 +37,7 @@ PALETTES = [
     ((30, 4, 10), (125, 25, 30), (255, 150, 90)),   # maroon
 ]
 GROUND = 1700
+ZOOM = 1.12  # slow camera push-in over the whole reel
 
 
 def temple(img):
@@ -78,13 +79,15 @@ def make_base(pal):
         g = Image.new("RGB", (W, H))
         ImageDraw.Draw(g).ellipse((W // 2 - 400, 160, W // 2 + 400, 960), fill=tuple(int(v) for v in glow))
         img = Image.blend(img, g.filter(ImageFilter.GaussianBlur(160)), 0.40)
-        rng = random.Random(7)
-        d = ImageDraw.Draw(img)
-        for _ in range(90):
-            x, yy, r = rng.randint(0, W), rng.randint(0, 900), rng.choice([1, 1, 2, 3])
-            d.ellipse((x - r, yy - r, x + r, yy + r), fill=(255, 235, 190))
     temple(img)
     return img
+
+
+def make_stars(n=70):
+    """Twinkling stars: (x, y, radius, speed, phase). Drawn live, so they animate."""
+    rng = random.Random(7)
+    return [(rng.randint(0, W), rng.randint(0, 900), rng.choice([1, 1, 2, 3]),
+             rng.uniform(1.5, 4.0), rng.uniform(0, 6.28)) for _ in range(n)]
 
 
 def make_mandala(size=700):
@@ -131,18 +134,32 @@ def wrap(draw, text, fnt, maxw):
 
 
 def caption_sprite(text):
+    """Returns (render(k), word_weights, y). render(k) draws the first k words, the newest
+    one in gold, so the caption is revealed word by word like a karaoke line."""
     f, lh = font(74), 112
     tmp = ImageDraw.Draw(Image.new("RGBA", (W, 10)))
     lines = wrap(tmp, text, f, W - 220)
     bh = len(lines) * lh + 70
-    img = Image.new("RGBA", (W, bh), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    d.rounded_rectangle((50, 0, W - 50, bh - 1), radius=44, fill=(0, 0, 0, 130),
-                        outline=GOLD + (120,), width=3)
-    for i, ln in enumerate(lines):
-        w = d.textlength(ln, font=f)
-        d.text(((W - w) / 2, 35 + i * lh), ln, font=f, fill=(255, 246, 228, 255))
-    return img, 1150 - bh // 2
+    box = Image.new("RGBA", (W, bh), (0, 0, 0, 0))
+    ImageDraw.Draw(box).rounded_rectangle((50, 0, W - 50, bh - 1), radius=44,
+                                          fill=(0, 0, 0, 130), outline=GOLD + (120,), width=3)
+    words = []
+    for li, ln in enumerate(lines):
+        ws = ln.split()
+        x0 = (W - tmp.textlength(ln, font=f)) / 2
+        for j, w in enumerate(ws):
+            x = x0 + tmp.textlength(" ".join(ws[:j + 1]), font=f) - tmp.textlength(w, font=f)
+            words.append((w, x, 35 + li * lh))
+
+    def render(k):
+        img = box.copy()
+        d = ImageDraw.Draw(img)
+        for idx, (w, x, y) in enumerate(words[:k]):
+            col = GOLD + (255,) if idx == k - 1 else (255, 246, 228, 255)
+            d.text((x, y), w, font=f, fill=col)
+        return img
+
+    return render, [max(1, len(w)) for w, _, _ in words], 1150 - bh // 2
 
 
 def title_sprite(text="।। गरुड़ पुराण ।।"):
@@ -224,7 +241,10 @@ def build_video(lines, out, title_text="।। गरुड़ पुराण �
     tmp = tempfile.mkdtemp()
     pal = random.choice(PALETTES)
     base, mandala, om = make_base(pal), make_mandala(), make_om()
+    mandala_in = mandala.resize((430, 430), Image.LANCZOS)      # counter-rotating inner mandala
+    big = base.resize((int(W * ZOOM), int(H * ZOOM)), Image.BICUBIC)  # for the slow push-in
     title, glow, parts = title_sprite(title_text), glow_array(), make_particles()
+    stars = make_stars()
     voices, starts, pauses, total = [], [], [], 0.0
     for i, line in enumerate(lines):
         mp3 = f"{tmp}/{i}.mp3"
@@ -235,28 +255,64 @@ def build_video(lines, out, title_text="।। गरुड़ पुराण �
         starts.append(total)
         pauses.append(pause)
         total += a.duration + pause
+    TOTAL = max(total, 1.0)
 
     def make_clip(i, line, a, s0, pause):
-        cap, cap_y = caption_sprite(line)
+        render, weights, cap_y = caption_sprite(line)
+        span, wsum = max(0.3, a.duration * 0.9), sum(weights)
+        word_t, acc = [], 0
+        for w in weights:                      # when each word appears (proportional to length)
+            word_t.append(span * acc / wsum)
+            acc += w
+        last = {"k": -1, "img": None}
 
         def frame(t):
             T = t + s0
-            img = base.copy()
+            # 1) camera: slow push-in with a gentle sideways drift
+            s = 1 + (ZOOM - 1) * (T / TOTAL)
+            cw, ch = big.width / s, big.height / s
+            left = (big.width - cw) / 2 + 14 * math.sin(T * 0.35)
+            left = min(max(left, 0), big.width - cw)
+            top = (big.height - ch) / 2
+            img = big.crop((int(left), int(top), int(left + cw), int(top + ch))).resize(
+                (W, H), Image.BILINEAR)
+            d = ImageDraw.Draw(img)
+            # 2) twinkling stars
+            for x, y, r, sp, ph in stars:
+                b = int(150 + 100 * math.sin(T * sp + ph))
+                d.ellipse((x - r, y - r, x + r, y + r), fill=(b, b - 10, max(0, b - 50)))
+            # 3) mandalas: outer clockwise, inner counter-clockwise
             rot = mandala.rotate(-T * 5, resample=Image.BICUBIC)
             img.paste(rot, (W // 2 - rot.width // 2, 560 - rot.height // 2), rot)
-            img.paste(om, (W // 2 - om.width // 2, 560 - om.height // 2), om)
+            rot2 = mandala_in.rotate(T * 9, resample=Image.BICUBIC)
+            img.paste(rot2, (W // 2 - rot2.width // 2, 560 - rot2.height // 2), rot2)
+            # 4) breathing Om
+            k_om = 1 + 0.05 * math.sin(T * 1.6)
+            om_s = om.resize((int(om.width * k_om), int(om.height * k_om)), Image.BICUBIC)
+            img.paste(om_s, (W // 2 - om_s.width // 2, 560 - om_s.height // 2), om_s)
+            # 5) rising embers
             d = ImageDraw.Draw(img)
             for x, y0, sp, r, ph in parts:
                 x2, y2 = x + 25 * math.sin(T * 0.8 + ph), (y0 - sp * T) % GROUND
                 d.ellipse((x2 - r, y2 - r, x2 + r, y2 + r), fill=(255, 225, 150))
             draw_diya(img, 190, 1800, T, 0, glow)
             draw_diya(img, 890, 1800, T, 3, glow)
+            # 6) title + progress bar
             img.paste(title, (0, 90), title)
-            c = cap
-            if t < 0.4:
-                c = cap.copy()
-                c.putalpha(cap.getchannel("A").point(lambda v: int(v * t / 0.4)))
-            img.paste(c, (0, cap_y), c)
+            d.rectangle((60, 52, W - 60, 57), fill=(70, 45, 25))
+            d.rectangle((60, 52, 60 + int((W - 120) * min(1, T / TOTAL)), 57), fill=GOLD)
+            # 7) caption: slides up + fades in, words appear one by one
+            k = sum(1 for wt in word_t if t >= wt)
+            if k:
+                if last["k"] != k:
+                    last["k"], last["img"] = k, render(k)
+                c = last["img"]
+                e = min(1.0, t / 0.4)
+                e = 1 - (1 - e) ** 3
+                if e < 1:
+                    c = c.copy()
+                    c.putalpha(c.getchannel("A").point(lambda v: int(v * e)))
+                img.paste(c, (0, cap_y + int(50 * (1 - e))), c)
             return np.array(img)
 
         return VideoClip(frame, duration=a.duration + pause).set_audio(a)
@@ -371,7 +427,8 @@ Return ONLY JSON: {{"line_list": ["..."], "caption": "..."}}"""
     last = None
     for _ in range(3):
         try:
-            r = requests.post(url, params={"key": key}, timeout=90, json={
+            # key goes in a header (not the URL) so it never shows up in error messages/logs
+            r = requests.post(url, headers={"x-goog-api-key": key}, timeout=90, json={
                 "contents": [{"parts": [{"text": prompt}]}],
                 "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"}})
             r.raise_for_status()
@@ -404,7 +461,7 @@ def get_story(n):
 
 
 def main():
-    state = json.load(open("posted.json"))
+    state = json.load(open("posted.json", encoding="utf-8"))
     n = state["next"]
     item = get_story(n)
     print("Story", n, "|", item.get("meta", "backup story"))
@@ -418,7 +475,7 @@ def main():
     state["next"] = n + 1
     state.setdefault("log", []).append({"n": n, "meta": item.get("meta", "backup"),
                                          "first_line": item["line_list"][0]})
-    json.dump(state, open("posted.json", "w"), ensure_ascii=False)
+    json.dump(state, open("posted.json", "w", encoding="utf-8"), ensure_ascii=False)
 
 
 if __name__ == "__main__":
