@@ -33,7 +33,7 @@ jobs:
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           DRY_RUN: ${{ inputs.dry_run == true && '1' || '0' }}
-          HANDLE: katha.rahasya_
+          HANDLE: garud_puran_vani
           VOICE: hi-IN-MadhurNeural
           IMAGE_PROVIDER: auto
       - uses: actions/upload-artifact@v4
