@@ -25,7 +25,7 @@ GOLD = (248, 176, 40)
 WHITE = (255, 255, 255)
 
 VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")   # female: hi-IN-SwaraNeural
-HANDLE = os.getenv("HANDLE", "garud_puran_vani")      # shown as @handle on the reel
+HANDLE = os.getenv("HANDLE", "katha.rahasya_")      # shown as @handle on the reel
 IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto")  # auto | gemini | pollinations | procedural
 TTS_PROVIDER = os.getenv("TTS_PROVIDER", "auto")      # auto | edge | gemini | gtts
 GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")    # Gemini TTS voice (e.g. Kore, Aoede = female)
@@ -345,14 +345,16 @@ def style_hint(i, n):
 
 
 def tts_gemini(text, path, i, n):
-    """Gemini text-to-speech (uses the same GEMINI_API_KEY). Writes a .wav file."""
+    """Gemini text-to-speech (uses the same GEMINI_API_KEY). Writes a .wav file.
+    Only the Hindi sentence is sent (no English instructions), because the TTS model reads
+    out anything it is given. Audio that is far too long for the sentence (extra words
+    spoken) is thrown away and generated again."""
     key = os.environ["GEMINI_API_KEY"]
     model = gemini_model("tts")
-    body = {"contents": [{"parts": [{"text": f"Say this Hindi sentence {style_hint(i, n)}, in a natural Indian "
-                                              f"accent. Say only the sentence:\n{text}"}]}],
+    body = {"contents": [{"parts": [{"text": text}]}],
             "generationConfig": {"responseModalities": ["AUDIO"],
                                  "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GEMINI_VOICE}}}}}
-    for attempt in range(4):
+    for attempt in range(5):
         r = requests.post(f"{GEMINI_BASE}/models/{model}:generateContent",
                           headers={"x-goog-api-key": key}, json=body, timeout=120)
         if r.status_code == 429:                       # free-tier rate limit: wait and retry
@@ -363,13 +365,19 @@ def tts_gemini(text, path, i, n):
         dat = part.get("inlineData") or part.get("inline_data")
         mime = dat.get("mimeType") or dat.get("mime_type") or ""
         m = re.search(r"rate=(\d+)", mime)
+        rate = int(m.group(1)) if m else 24000
+        pcm = base64.b64decode(dat["data"])
+        secs = len(pcm) / 2 / rate
+        if secs > len(text) * 0.17 + 3 and attempt < 4:  # too long = extra (English) speech
+            print(f"  line {i + 1}: audio too long ({secs:.1f}s), retrying")
+            continue
         with wave.open(path, "wb") as w:
             w.setnchannels(1)
             w.setsampwidth(2)
-            w.setframerate(int(m.group(1)) if m else 24000)
-            w.writeframes(base64.b64decode(dat["data"]))
+            w.setframerate(rate)
+            w.writeframes(pcm)
         return
-    raise RuntimeError("Gemini TTS rate limit")
+    raise RuntimeError("Gemini TTS failed")
 
 
 def tts_gtts(text, path):
@@ -548,8 +556,11 @@ def build_video(item, out):
     m = m.subclip(0, min(m.duration, total)).audio_fadeout(1.5)
     audio = CompositeAudioClip(voice + [m]).set_duration(total)
     video.set_audio(audio).write_videofile(out, fps=FPS, codec="libx264", audio_codec="aac",
-                                           audio_fps=44100, bitrate="6000k",
-                                           ffmpeg_params=["-pix_fmt", "yuv420p"], logger=None)
+                                           audio_fps=44100, audio_bitrate="128k", preset="medium",
+                                           ffmpeg_params=["-pix_fmt", "yuv420p", "-crf", "24",
+                                                          "-maxrate", "4M", "-bufsize", "8M",
+                                                          "-movflags", "+faststart"], logger=None)
+    print(f"reel length: {total:.0f}s, size: {os.path.getsize(out) / 1e6:.1f} MB")
 
 
 # ----------------------------------------------------------- Instagram posting
