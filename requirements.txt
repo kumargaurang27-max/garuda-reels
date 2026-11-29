@@ -1,5 +1,5 @@
-   edge-tts
-   moviepy==1.0.3
-   pillow
-   numpy
-   requests
+edge-tts
+moviepy==1.0.3
+numpy
+pillow
+requests
