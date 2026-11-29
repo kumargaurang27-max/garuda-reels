@@ -406,4 +406,426 @@ def cow(c, x, gy, s=1.0, facing="right"):
     c0.ell(440, 150, 490, 210, (236, 170, 150), w=4)
     c0.ell(458, 162, 466, 172, INK, line=None)
     c0.ell(464, 124, 476, 136, INK, line=None)
-    c0.poly([(388, 112), (396, 70), (412, 112)], (250, 236, 200))
+    c0.poly([(388, 112), (396, 70), (412, 112)], (250, 236, 200), w=4)
+    c0.poly([(420, 100), (440, 60), (446, 104)], (250, 236, 200), w=4)
+    c0.ell(384, 118, 420, 150, (150, 100, 66), w=4)
+    img = L.img if f == 1 else L.img.transpose(Image.FLIP_LEFT_RIGHT)
+    k = s * 0.8
+    sm = img.resize((int(img.width * k), int(img.height * k)), Image.LANCZOS)
+    c.img.paste(sm, (int((x - 260 * k) * K / K * 1), int((gy - 336 * k) * 1)), sm) if False else None
+    c.img.paste(sm, (int(x * K - sm.width / 2), int(gy * K - 336 * k * K / K * 1)), sm)
+
+
+def bird(c, x, y, s=1.0, facing="right"):
+    f = 1 if facing == "right" else -1
+    c.ell(x - 26 * s, y - 18 * s, x + 26 * s, y + 18 * s, (230, 90, 60), w=3)
+    c.ell(x + f * 14 * s - 14 * s, y - 34 * s, x + f * 14 * s + 14 * s, y - 6 * s, (230, 90, 60), w=3)
+    c.poly([(x + f * 28 * s, y - 22 * s), (x + f * 44 * s, y - 16 * s), (x + f * 28 * s, y - 10 * s)], (250, 190, 60), w=2)
+    c.ell(x + f * 20 * s - 3 * s, y - 24 * s - 3 * s, x + f * 20 * s + 3 * s, y - 24 * s + 3 * s, INK, line=None)
+    c.poly([(x - 6 * s, y - 4 * s), (x - 30 * s, y + 8 * s), (x - 8 * s, y + 16 * s)], (190, 60, 50), w=3)
+    c.poly([(x - f * 22 * s, y), (x - f * 46 * s, y - 10 * s), (x - f * 40 * s, y + 12 * s)], (190, 60, 50), w=3)
+    c.line([(x - 4 * s, y + 18 * s), (x - 4 * s, y + 32 * s)], fill=INK, w=3)
+    c.line([(x + 8 * s, y + 18 * s), (x + 8 * s, y + 32 * s)], fill=INK, w=3)
+
+
+def dog(c, x, gy, s=1.0, facing="right"):
+    L = Canvas(360, 240)
+    L.shadow(180, 226, 110, 10, 60)
+    for dx in (-60, -30, 50, 80):
+        L.rect(180 + dx - 9, 150, 180 + dx + 9, 224, (206, 150, 90), w=4)
+    L.ell(70, 90, 300, 190, (216, 160, 98), w=5)
+    L.line([(76, 120), (36, 80), (44, 70)], fill=INK, w=5)
+    L.ell(270, 60, 346, 130, (216, 160, 98), w=5)
+    L.poly([(276, 62), (262, 30), (300, 56)], (176, 120, 70), w=4)
+    L.ell(326, 84, 352, 108, (60, 44, 36), w=3)
+    L.ell(304, 80, 314, 90, INK, line=None)
+    img = L.img if facing == "right" else L.img.transpose(Image.FLIP_LEFT_RIGHT)
+    k = s * 0.8
+    sm = img.resize((int(img.width * k), int(img.height * k)), Image.LANCZOS)
+    c.img.paste(sm, (int(x * K - sm.width / 2), int((gy - 224 * k) * K)), sm)
+
+
+# ---------------------------------------------------------------- characters
+POSES = {      # hand offsets from each shoulder (left shoulder, right shoulder), units of s
+    "down":    ((-12, 96), (12, 96)),
+    "give":    ((-10, 96), (92, 30)),
+    "hold":    ((26, 58), (34, 52)),
+    "up":      ((-46, -62), (46, -62)),
+    "point":   ((-10, 96), (96, -2)),
+    "namaste": ((38, 44), (-38, 44)),
+    "wave":    ((-10, 96), (62, -78)),
+    "sad":     ((10, 92), (-10, 92)),
+    "stick":   ((-10, 96), (22, 92)),
+}
+
+
+def person(kind="man", look=None, emo="neutral", pose="down", prop=None, facing="right", scale=1.0):
+    look = look or {}
+    kurta = look.get("kurta", KURTAS[0])
+    skin = look.get("skin", SKINS[0])
+    child = kind == "child"
+    female = kind in ("woman", "old_woman", "queen")
+    s = scale * (0.66 if child else 1.0)
+    hs = 1.28 if child else 1.0
+    c = Canvas(640, 640)
+    cx, gy = 320, 600
+    X = lambda v: cx + v * s
+    Y = lambda v: gy - v * s
+    sleeve = kurta
+    white = (240, 234, 218)
+    robe = kind in ("sadhu", "king", "queen") or female
+    if kind == "sadhu":
+        kurta = look.get("robe", (236, 130, 40))
+        sleeve = kurta
+    elif kind == "old_woman":
+        kurta = look.get("saree", (236, 232, 224))
+    elif female:
+        kurta = look.get("saree", (198, 72, 92))
+    elif kind == "king":
+        kurta = look.get("kurta", (170, 40, 60))
+    elif kind == "priest":
+        kurta = (246, 238, 214)
+
+    c.shadow(cx, gy + 4, 60 * s, 12 * s, 70)
+    # legs / skirt
+    if robe:
+        c.poly([(X(-46), Y(130)), (X(46), Y(130)), (X(62), Y(6)), (X(-62), Y(6))], shade(kurta, 0.92) if kind != "sadhu" else kurta, w=4 * s)
+        for dx in (-22, 0, 22):
+            c.line([(X(dx), Y(126)), (X(dx * 1.4), Y(12))], fill=shade(kurta, 0.78), w=3)
+        c.ell(X(-26), Y(10), X(-4), Y(-4), HAIR, w=3)
+        c.ell(X(4), Y(10), X(26), Y(-4), HAIR, w=3)
+    else:
+        for dx in (-17, 17):
+            c.rect(X(dx - 13), Y(104), X(dx + 13), Y(10), white, w=4 * s, r=8 * s)
+            c.ell(X(dx - 18), Y(16), X(dx + 18), Y(-6), (58, 40, 34), w=3)
+    # torso
+    wide = 56 if kind == "merchant" else 42
+    if female:
+        c.rect(X(-wide), Y(226), X(wide), Y(110), shade(kurta, 1.0), w=4 * s, r=22 * s)
+        c.poly([(X(-40), Y(224)), (X(-6), Y(224)), (X(52), Y(120)), (X(18), Y(112))], shade(kurta, 1.18), w=3)
+        c.line([(X(-30), Y(190)), (X(30), Y(140))], fill=(238, 190, 70), w=4)
+    else:
+        c.rect(X(-wide), Y(226), X(wide), Y(96), kurta, w=4 * s, r=22 * s)
+        if kind == "merchant":
+            c.ell(X(-48), Y(176), X(48), Y(92), shade(kurta, 1.06), line=None)
+            c.arc((X(-30), Y(220), X(30), Y(180)), 20, 160, fill=(240, 190, 70), w=5)
+        c.line([(X(0), Y(224)), (X(0), Y(120))], fill=shade(kurta, 0.7), w=3)
+        c.poly([(X(-14), Y(226)), (X(0), Y(200)), (X(14), Y(226))], shade(kurta, 0.8), w=3)
+        if kind in ("king",):
+            c.rect(X(-wide), Y(226), X(wide), Y(206), (238, 190, 70), w=3)
+            c.rect(X(-wide), Y(110), X(wide), Y(96), (238, 190, 70), w=3)
+        if kind == "priest" or kind == "sadhu":
+            c.poly([(X(-42), Y(224)), (X(10), Y(224)), (X(46), Y(110)), (X(2), Y(104))], (240, 128, 40), w=3)
+    # arms
+    (lx, ly), (rx, ry) = POSES.get(pose, POSES["down"])
+    hands = []
+    for sx, (hx, hy) in ((-wide + 4, (lx, ly)), (wide - 4, (rx, ry))):
+        sh = (X(sx), Y(206))
+        hand = (sh[0] + hx * s, sh[1] + hy * s)
+        c.line([sh, hand], fill=INK, w=24 * s + 2)
+        c.line([sh, hand], fill=sleeve if kind != "sadhu" else skin, w=20 * s)
+        c.ell(hand[0] - 11 * s, hand[1] - 11 * s, hand[0] + 11 * s, hand[1] + 11 * s, skin, w=3)
+        hands.append(hand)
+    # neck + head
+    hx0, hy0 = X(5 if kind in ("old_man", "old_woman") else 0), Y(268 if not child else 252)
+    c.rect(X(-10), Y(236), X(10), Y(216), shade(skin, 0.92), w=3)
+    rx_, ry_ = 36 * s * hs, 40 * s * hs
+    for ex in (-1, 1):
+        c.ell(hx0 + ex * rx_ - 8 * s, hy0 - 6 * s, hx0 + ex * rx_ + 8 * s, hy0 + 14 * s, skin, w=3)
+    # back hair for women / sadhu beard behind
+    if female:
+        c.ell(hx0 - rx_ - 6 * s, hy0 - ry_ - 4 * s, hx0 + rx_ + 6 * s, hy0 + 8 * s, (232, 232, 232) if kind == "old_woman" else HAIR, w=3)
+    c.ell(hx0 - rx_, hy0 - ry_, hx0 + rx_, hy0 + ry_, skin, w=4 * s)
+    # hair & headgear
+    hair = (236, 236, 236) if kind in ("old_man", "old_woman", "sadhu") and kind != "sadhu" else HAIR
+    if kind == "sadhu":
+        hair = (80, 70, 66)
+    if kind in ("merchant", "minister", "farmer"):
+        tc = {"merchant": (196, 60, 70), "minister": (70, 100, 170), "farmer": (244, 240, 230)}[kind]
+        c.ell(hx0 - rx_ - 6 * s, hy0 - ry_ - 26 * s, hx0 + rx_ + 6 * s, hy0 - ry_ + 30 * s, tc, w=4 * s)
+        c.arc((hx0 - rx_, hy0 - ry_ - 20 * s, hx0 + rx_, hy0 - ry_ + 24 * s), 10, 170, fill=shade(tc, 0.7), w=4)
+        c.arc((hx0 - rx_ + 6 * s, hy0 - ry_ - 8 * s, hx0 + rx_ - 6 * s, hy0 - ry_ + 30 * s), 10, 170, fill=shade(tc, 0.7), w=3)
+    elif kind in ("king", "queen"):
+        c.chord((hx0 - rx_ - 1, hy0 - ry_ - 14 * s, hx0 + rx_ + 1, hy0 - ry_ + 40 * s), 180, 360, HAIR, w=3)
+        pts = [(hx0 - 30 * s, hy0 - ry_ + 4 * s), (hx0 - 34 * s, hy0 - ry_ - 40 * s), (hx0 - 16 * s, hy0 - ry_ - 16 * s),
+               (hx0, hy0 - ry_ - 50 * s), (hx0 + 16 * s, hy0 - ry_ - 16 * s), (hx0 + 34 * s, hy0 - ry_ - 40 * s),
+               (hx0 + 30 * s, hy0 - ry_ + 4 * s)]
+        c.poly(pts, (244, 196, 70), w=4 * s)
+        c.ell(hx0 - 5 * s, hy0 - ry_ - 20 * s, hx0 + 5 * s, hy0 - ry_ - 8 * s, (210, 50, 60), w=2)
+    elif kind == "sadhu":
+        c.ell(hx0 - 26 * s, hy0 - ry_ - 38 * s, hx0 + 26 * s, hy0 - ry_ + 10 * s, hair, w=4 * s)
+        c.chord((hx0 - rx_ - 1, hy0 - ry_ - 10 * s, hx0 + rx_ + 1, hy0 - ry_ + 44 * s), 180, 360, hair, w=3)
+    else:
+        top = 40 if kind != "old_man" else 30
+        c.chord((hx0 - rx_ - 1, hy0 - ry_ - 8 * s, hx0 + rx_ + 1, hy0 - ry_ + top * s * hs), 180, 360, hair, w=3)
+        if female and kind != "old_woman":
+            c.ell(hx0 - rx_ - 22 * s, hy0 - ry_ + 4 * s, hx0 - rx_ + 12 * s, hy0 - ry_ + 38 * s, hair, w=3)
+        if kind == "priest":
+            c.ell(hx0 - 7 * s, hy0 - ry_ - 20 * s, hx0 + 7 * s, hy0 - ry_ + 2 * s, HAIR, w=3)
+    # face
+    ex = 4 * s
+    for dx in (-13, 13):
+        c.ell(hx0 + dx * s * hs + ex - 4 * s, hy0 - 6 * s, hx0 + dx * s * hs + ex + 4 * s, hy0 + 6 * s, INK, line=None)
+    by = hy0 - 14 * s
+    if emo == "sad":
+        c.line([(hx0 - 22 * s + ex, by + 3 * s), (hx0 - 6 * s + ex, by - 4 * s)], w=3.5)
+        c.line([(hx0 + 6 * s + ex, by - 4 * s), (hx0 + 22 * s + ex, by + 3 * s)], w=3.5)
+        c.arc((hx0 - 10 * s + ex, hy0 + 14 * s, hx0 + 10 * s + ex, hy0 + 28 * s), 200, 340, w=3.5)
+    elif emo == "angry":
+        c.line([(hx0 - 22 * s + ex, by - 4 * s), (hx0 - 6 * s + ex, by + 4 * s)], w=4)
+        c.line([(hx0 + 6 * s + ex, by + 4 * s), (hx0 + 22 * s + ex, by - 4 * s)], w=4)
+        c.line([(hx0 - 9 * s + ex, hy0 + 22 * s), (hx0 + 9 * s + ex, hy0 + 22 * s)], w=3.5)
+    elif emo == "surprised":
+        c.arc((hx0 - 22 * s + ex, by - 8 * s, hx0 - 4 * s + ex, by + 4 * s), 200, 340, w=3.5)
+        c.arc((hx0 + 4 * s + ex, by - 8 * s, hx0 + 22 * s + ex, by + 4 * s), 200, 340, w=3.5)
+        c.ell(hx0 - 6 * s + ex, hy0 + 14 * s, hx0 + 6 * s + ex, hy0 + 28 * s, (120, 50, 44), w=3)
+    elif emo == "happy":
+        c.arc((hx0 - 22 * s + ex, by - 2 * s, hx0 - 4 * s + ex, by + 8 * s), 200, 340, w=3.5)
+        c.arc((hx0 + 4 * s + ex, by - 2 * s, hx0 + 22 * s + ex, by + 8 * s), 200, 340, w=3.5)
+        c.arc((hx0 - 12 * s + ex, hy0 + 8 * s, hx0 + 12 * s + ex, hy0 + 28 * s), 20, 160, w=3.5)
+    else:
+        c.line([(hx0 - 20 * s + ex, by), (hx0 - 6 * s + ex, by - 1 * s)], w=3.5)
+        c.line([(hx0 + 6 * s + ex, by - 1 * s), (hx0 + 20 * s + ex, by)], w=3.5)
+        c.line([(hx0 - 8 * s + ex, hy0 + 22 * s), (hx0 + 8 * s + ex, hy0 + 22 * s)], w=3.5)
+    c.ell(hx0 + 12 * s + ex - 4 * s, hy0 + 6 * s, hx0 + 12 * s + ex + 6 * s, hy0 + 14 * s, shade(skin, 0.9), line=None)
+    # face extras
+    if kind in ("king", "merchant", "minister", "farmer", "man") and kind != "man":
+        c.poly([(hx0 - 22 * s + ex, hy0 + 16 * s), (hx0 + ex, hy0 + 12 * s), (hx0 + 22 * s + ex, hy0 + 16 * s),
+                (hx0 + 12 * s + ex, hy0 + 22 * s), (hx0 + ex, hy0 + 17 * s), (hx0 - 12 * s + ex, hy0 + 22 * s)], HAIR, w=2)
+    if kind in ("old_man", "sadhu"):
+        bc = (236, 236, 236) if kind == "old_man" else (86, 76, 70)
+        ln = 70 if kind == "sadhu" else 44
+        c.poly([(hx0 - rx_ + 4 * s, hy0 + 8 * s), (hx0 + rx_ - 4 * s, hy0 + 8 * s), (hx0 + 18 * s, hy0 + ln * s), (hx0, hy0 + (ln + 20) * s),
+                (hx0 - 18 * s, hy0 + ln * s)], bc, w=3)
+        c.line([(hx0 - 8 * s + ex, hy0 + 20 * s), (hx0 + 8 * s + ex, hy0 + 20 * s)], w=3)
+    if kind in ("sadhu", "priest"):
+        for k_ in (-8, 0, 8):
+            c.line([(hx0 + k_ * s + ex, hy0 - 32 * s), (hx0 + k_ * s + ex, hy0 - 22 * s)], fill=(250, 240, 230) if kind == "sadhu" else (230, 90, 50), w=3)
+    if female:
+        c.ell(hx0 + ex - 3 * s, hy0 - 26 * s, hx0 + ex + 3 * s, hy0 - 20 * s, (200, 40, 50), line=None)
+    # held prop
+    if prop:
+        hp = hands[1] if pose in ("give", "point", "wave") else ((hands[0][0] + hands[1][0]) / 2, (hands[0][1] + hands[1][1]) / 2)
+        if prop == "stick":
+            prop_draw(c, "stick", hands[1][0], hands[1][1] + 10 * s, s)
+        else:
+            prop_draw(c, prop, hp[0] + (14 * s if pose == "give" else 0), hp[1] - (12 * s if prop in ("plate", "diya") else 4 * s), s * 0.95)
+    out = c.img if facing == "right" else c.img.transpose(Image.FLIP_LEFT_RIGHT)
+    return out
+
+
+# ------------------------------------------------------------ text analysis
+BG_KEYS = [
+    ("temple", r"मंदिर|पुजारी|भक्त|भजन|प्रसाद|आश्रम|साधु|भगवान|कथावाचक|शिष्य|गुरुजी"),
+    ("river", r"नदी|नाव|नाविक|मछुआरे|मछुआरा|मल्लाह|घाट|बाढ़|तालाब|समुद्र|गंगा"),
+    ("palace", r"राजा|दरबार|मंत्री|महल|रानी|राजकुमार|सैनिक"),
+    ("market", r"बाज़ार|बाजार|दुकान|व्यापारी|सेठ|सुनार|हलवाई|मेले|ग्राहक|तराज़ू|जौहरी|मुनीम"),
+    ("forest", r"जंगल|लकड़हारा|पेड़|पौधे|पौधा|माली|चिड़िया|पक्षी|बरगद|वृक्ष|आम के"),
+    ("field", r"खेत|किसान|फ़सल|फसल|बैल|कुआँ|बुवाई|बीज|गाय|बछड़ा|ग्वाला|चरवाहा|ज़मीन|ज़मींदार"),
+]
+CHAR_KEYS = [
+    ("sadhu", r"साधु|संत|महात्मा"),
+    ("king", r"राजा|महाराज"),
+    ("queen", r"रानी"),
+    ("minister", r"मंत्री"),
+    ("merchant", r"सेठ|व्यापारी|सुनार|जौहरी|हलवाई|ज़मींदार|दुकानदार|साहूकार|मुनीम"),
+    ("priest", r"पुजारी|पंडित|ब्राह्मण|कथावाचक|गुरुजी|आचार्य|शिक्षक"),
+    ("old_woman", r"दादी|माई|बुढ़िया|विधवा|बूढ़ी"),
+    ("old_man", r"बूढ़े|बुज़ुर्ग|दादाजी|वृद्ध|पिताजी|पिता |भिखारी"),
+    ("woman", r"बहू|सास|माँ |माँ,|बेटी|कन्या|लड़की|महिला|औरत|बहन|सेठानी|नर्तकी|सीमा|सावित्री|गौरी|राधा|मीरा|सरिता|मंजू|तुलसी|कमला|सरला|मालती|चंद्रिका|लक्ष्मी|सुमित्रा|मोहल्ले की औरतें"),
+    ("child", r"बच्चा|बच्चे|बालक|बच्ची|छोटे|छोटी|गोलू|आरव|मोनू|आरुष|कान्हा|तरुण|राहुल"),
+    ("farmer", r"किसान|ग्वाला|चरवाहा|मल्लाह|मछुआरे|मछुआरा|नाविक|लकड़हारा|कुम्हार|माली|लोहार|बुनकर|नाई|कुली|दूधवाले|दूधवाला|डाकिया|रसोइया|मज़दूर|बंजारा|हरिया|रघु"),
+    ("man", r"विद्यार्थी|शिष्य|युवक|युवा|भाई|मित्र|पहलवान|वैद्य|चित्रकार|दर्ज़ी|कवि|बढ़ई|संगीत|मूर्तिकार|चौकीदार|तैराक|महावत|शिकारी|सपेरे"),
+]
+CROWD = r"गाँव वाले|गाँव के लोग|पूरा गाँव|पूरे गाँव|सब लोग|सबने|भक्त|लोग |पड़ोसी|सभी|मोहल्ले|दरबारी|बच्चे"
+NIGHT = r"रात|अँधेरे|ठिठुर|ठंड|चाँद|तारे"
+EMO = [
+    ("angry", r"गुस्स|क्रोध|नाराज़|झुँझला|चिल्ल|डाँट|खौल"),
+    ("surprised", r"हैरान|चकित|अचानक|दंग|देखता रह|आश्चर्य"),
+    ("sad", r"दुख|रो |रोने|उदास|बंद कर|शर्मिंद|पछता|चिंता|भूखा|भूखे|ठिठुर|घबरा|डर |डरकर|काँप|परेशान|बीमार|आँसू|खो गया|बर्बाद|सूना|सूने|टूट|मुश्किल|नुकसान"),
+    ("happy", r"खुश|मुस्कु|प्रसन्न|हँस|सुकून|आभार|धन्यवाद|गर्व|सुखी|आनंद|मंत्रमुग्ध|गले लग|शांति|सफल|जीत|तारीफ़|सम्मान"),
+]
+POSE_KEYS = [
+    ("namaste", r"हाथ जोड़|प्रणाम|नमन|चरण|माफ़ी|क्षमा|धन्यवाद|आशीर्वाद|झुककर"),
+    ("give", r"दे दी|दे दिया|दे दे|देता|देती|दान|खिला|पिला|भेंट|बाँट|दिया|परोस|अर्पित|पहुँचा"),
+    ("up", r"खुशी से|जीत|सफल|नाच|जय-जयकार|तालियाँ|उछल"),
+    ("point", r"बोला|कहा|पूछा|बोली|समझाया|बताया|कहने|कहता|बोल"),
+]
+PROP_KEYS = [
+    ("plate", r"रोटी|भोजन|खाना|मिठाई|अन्न|थाली|पकवान|दूध|भोग|कटोरा"),
+    ("pot", r"पानी|मटका|मटके|घड़ा|प्याऊ|जल |कुआँ"),
+    ("flower", r"फूल|कली|कलियाँ|माला"),
+    ("diya", r"दीया|दीप|आग |रोशनी|भजन"),
+    ("book", r"किताब|पुस्तक|पढ़|परीक्षा|कलम|विद्या|पाठ|ग्रंथ|शास्त्र"),
+    ("coins", r"सिक्का|सिक्के|धन|सोना|पैसे|दक्षिणा|कर्ज़|लगान|दाम|खज़ाना|गहने|कमाई|पूँजी|तनख्वाह"),
+    ("sapling", r"पौधा|पौधे|आम के|बीज|गुठली"),
+    ("basket", r"फल|टोकरी|सब्ज़ी|सामान"),
+]
+ANIMAL_KEYS = [
+    ("cow", r"गाय|बछड़ा|बैल"),
+    ("bird", r"चिड़िया|पक्षी|दाना|तोता|कबूतर"),
+    ("dog", r"कुत्ता|कुत्ते|पिल्ला"),
+]
+
+
+_B = "(?<![\u0900-\u097F])"          # match only at the START of a Hindi word
+
+
+def _rx(p):
+    return _B + "(?:" + p + ")"
+
+
+def _first(text, table):
+    best = None
+    for name, rx in table:
+        m = re.search(_rx(rx), text)
+        if m and (best is None or m.start() < best[0]):
+            best = (m.start(), name)
+    return best[1] if best else None
+
+
+def _all_kinds(text):
+    found = []
+    for name, rx in CHAR_KEYS:
+        m = re.search(_rx(rx), text)
+        if m:
+            found.append((m.start(), name))
+    return [n for _, n in sorted(found)]
+
+
+def _count_pick(text, table):
+    best, bn = None, 0
+    for name, rx in table:
+        n = len(re.findall(_rx(rx), text))
+        if n > bn:
+            best, bn = name, n
+    return best
+
+
+def story_profile(lines):
+    text = " ".join(lines)
+    seed = zlib.crc32(lines[0].encode("utf-8"))
+    kinds = _all_kinds(" ".join(lines[:2])) or _all_kinds(text)
+    main = kinds[0] if kinds else "man"
+    return dict(seed=seed, main=main, bg=_count_pick(text, BG_KEYS) or "village",
+                time=["day", "morning", "dusk"][seed % 3], n=len(lines))
+
+
+def make_scene(profile, idx, n, text):
+    """Draw scene number idx (of n) for the given text. Returns a 1320x1320 RGB image."""
+    seed = profile["seed"]
+    r = rng_of(seed, idx)
+    T = "golden" if (idx == n - 1 and n > 1) else profile["time"]
+    if re.search(_rx(NIGHT), text):
+        T = "night"
+    bg = _count_pick(text, BG_KEYS) or profile["bg"]
+    kinds = _all_kinds(text)
+    main = profile["main"]
+    if kinds and main not in kinds:
+        main = kinds[0]                      # the person this moment is about
+    second = next((k for k in kinds if k != main), None)
+    crowd = bool(re.search(_rx(CROWD), text))
+    if second is None and re.search(_rx(r"बोला|कहा|पूछा|बोली"), text) and idx % 2 == 1:
+        second = "woman" if main not in ("woman", "old_woman", "queen") else "man"
+    emo = _first(text, EMO) or ("happy" if idx >= n - 1 else "neutral")
+    pose = _first(text, POSE_KEYS) or "down"
+    pkey = _first(text, PROP_KEYS)
+    animal = _first(text, ANIMAL_KEYS)
+
+    c = Canvas(S, S, (0, 0, 0, 255))
+    sky(c, T, r, T == "night")
+    if bg == "palace":
+        palace(c, T, r)
+    else:
+        hills(c, T, r)
+        if bg in ("village", "temple", "market", "river", "field"):
+            for x in r.sample([90, 240, 560, 900, 1140, 1240], 3):
+                tree(c, x, GH + 6, r.randint(220, 330), T, r, kind=r.choice(["round", "round", "tall"]))
+    if bg == "forest":
+        forest_back(c, T, r)
+    elif bg == "river":
+        river(c, T, r)
+    elif bg == "field":
+        ground(c, T, r)
+        field(c, T, r)
+    elif bg != "palace":
+        ground(c, T, r)
+    # set pieces
+    if bg == "village":
+        left = r.random() < 0.5
+        house(c, -40 if left else S - 430, 470, 360, T, r, lit=(T in ("night", "dusk")))
+        fence(c, S - 380 if left else 0, S if left else 380, GH + 40, T)
+        bush(c, 1010 if left else 300, GH + 40, 170, T)
+    elif bg == "temple":
+        temple(c, 660, GH + 40, T)
+    elif bg == "market":
+        stall(c, 30, GH + 60, 380, (216, 70, 60), T)
+        stall(c, 900, GH + 60, 390, (60, 130, 170), T)
+    elif bg == "forest":
+        bush(c, 140, 1180, 220, T)
+        bush(c, 1180, 1190, 220, T)
+    # foreground pots
+    if bg in ("village", "market", "temple") and r.random() < 0.9:
+        pot(c, r.choice([70, 1250]), 1260, 1.25)
+
+    # characters
+    flip = idx % 2 == 1
+    mx, sx = (430, 920) if not flip else (900, 410)
+    mface, sface = ("right", "left") if not flip else ("left", "right")
+    mlook = dict(kurta=KURTAS[seed % len(KURTAS)], skin=SKINS[(seed // 7) % len(SKINS)])
+    slook = dict(kurta=KURTAS[(seed // 3 + idx) % len(KURTAS)], skin=SKINS[(seed // 5 + idx) % len(SKINS)])
+    if main == "sadhu":
+        mlook["robe"] = (236, 130, 40)
+    if second is None and not crowd:
+        mx = 560 if not flip else 760
+    # crowd extras behind
+    if crowd:
+        for k, (ex, ek) in enumerate([(170, "man"), (1160, "woman"), (320, "child"), (1020, "man")][:3 if second else 4]):
+            L = person(ek, dict(kurta=KURTAS[(seed + k * 2) % len(KURTAS)], skin=SKINS[(seed + k) % len(SKINS)]),
+                       emo="happy" if emo != "sad" else "sad", pose="down", facing="right" if ex < 660 else "left",
+                       scale=0.78)
+            c.img.paste(L, (int((ex - 320) * K), int((1000 - 600) * K)), L)
+    held = pkey if (pkey and pose in ("give", "hold")) else None
+    if pose == "give" and not held:
+        held = "plate" if pkey is None else pkey
+    if main in ("old_man", "old_woman") and pose == "down":
+        pose = "stick"
+    if main == "sadhu" and pose == "down":
+        pose = "stick"
+    stick = main in ("old_man", "old_woman", "sadhu") and pose == "stick"
+    if second:
+        # the giver is the main character; the receiver faces them
+        L2 = person(second, slook, emo=("sad" if emo == "sad" and pose != "give" else "happy" if emo != "angry" else "neutral"),
+                    pose="namaste" if pose in ("give", "namaste") else "down", facing=sface, scale=1.1)
+        c.img.paste(L2, (int((sx - 320) * K), int((1090 - 600) * K)), L2)
+    L1 = person(main, mlook, emo=emo, pose=pose if pose != "stick" else "stick", prop=("stick" if stick else held),
+                facing=mface, scale=1.18)
+    c.img.paste(L1, (int((mx - 320) * K), int((1080 - 600) * K)), L1)
+    # ground props / animals
+    mid = int((mx + sx) / 2) if second else (900 if mx < 660 else 360)
+    if pkey and not held:
+        gp = {"plate": "plate", "pot": "pot", "flower": "flower", "diya": "diya", "book": "book",
+              "coins": "coins", "sapling": "sapling", "basket": "basket"}[pkey]
+        c.shadow(mid, 1236, 52, 11, 55)
+        prop_draw(c, gp, mid, 1200 if gp != "pot" else 1180, 1.5)
+    if animal == "cow":
+        cow(c, 1010 if mx < 660 else 300, 1240, 1.0, "left" if mx < 660 else "right")
+    elif animal == "bird":
+        bird(c, 1000 if mx < 660 else 320, 880, 1.5, "left" if mx < 660 else "right")
+    elif animal == "dog":
+        dog(c, 1010 if mx < 660 else 300, 1250, 1.1, "left" if mx < 660 else "right")
+    # lighting
+    if T == "night":
+        ov = Image.new("RGB", c.img.size, (10, 14, 40))
+        c.img.paste(ov, (0, 0), Image.new("L", c.img.size, 70))
+    if T == "golden":
+        c.glow(mx, 760, 520, (255, 214, 120), 70)
+    out = c.done().convert("RGB")
+    if T == "golden":
+        m = Image.new("L", (S // 4, S // 4), 0)
+        dm = ImageDraw.Draw(m)
+        for bx in (160, 330):
+            dm.polygon([(bx, 0), (bx + 50, 0), (bx + 110, S // 4), (bx - 20, S // 4)], fill=34)
+        m = m.resize((S, S), Image.BICUBIC)
+        out.paste(Image.new("RGB", (S, S), (255, 232, 160)), (0, 0), m)
+    return out
