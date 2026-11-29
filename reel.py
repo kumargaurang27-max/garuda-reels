@@ -1,215 +1,309 @@
-"""Garuda Purana Hindi reel generator + Instagram auto-poster."""
-import asyncio, glob, json, math, os, random, tempfile, time, wave
+"""Hindi katha reel generator (cartoon-scene style) + Instagram auto-poster.
+
+Look copied from the reference reel:
+  * 1080x1920, 30 fps, black top bar with a two-tone title (white + gold keyword)
+  * square cartoon scene in the middle, changes with every spoken line
+    (slow zoom/pan, soft cross-fade, glowing floating particles, vignette)
+  * black bottom bar with the spoken line, key words in gold
+  * @handle watermark that hops between corners, big Instagram end card
+  * warm Hindi storyteller voice (edge-tts) with calm, continuous pacing
+"""
+import asyncio, base64, bisect, glob, json, math, os, random, re, tempfile, time, wave
 from pathlib import Path
+from urllib.parse import quote
 
 import edge_tts, numpy as np, requests
 from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
-from moviepy.editor import (AudioFileClip, CompositeAudioClip, VideoClip,
-                            concatenate_videoclips)
+from moviepy.editor import AudioFileClip, CompositeAudioClip, VideoClip
 
-W, H = 1080, 1920
-VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")  # female: hi-IN-SwaraNeural
+# ----------------------------------------------------------------- settings
+W, H, FPS = 1080, 1920, 30
+TOP_H, SC = 420, 1080            # top bar height, square scene size
+BIG = 1240                       # scene is rendered a bit larger so it can zoom/pan
+TITLE_CY, CAPTION_CY = 210, 1690
+GOLD = (248, 176, 40)
+WHITE = (255, 255, 255)
+
+VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")   # female: hi-IN-SwaraNeural
+HANDLE = os.getenv("HANDLE", "katha.rahasya_")      # shown as @handle on the reel
+IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto")  # auto | gemini | pollinations | procedural
 DRY_RUN = os.getenv("DRY_RUN") == "1"
 GRAPH = "https://graph.facebook.com/v21.0"
 
+STYLE = ("flat 2D vector cartoon illustration, Indian village, warm earthy colours, simple "
+         "characters with round heads and small black dot eyes, soft golden light, clean shapes, "
+         "no text, no watermark, square composition")
 
+
+# --------------------------------------------------------------------- fonts
 def find_font():
     if os.getenv("FONT_PATH"):
         return os.environ["FONT_PATH"]
-    for pat in ["/usr/share/fonts/**/NotoSansDevanagari-Bold.ttf",
+    for pat in ["fonts/NotoSansDevanagari*Bold*.ttf", "fonts/*.ttf",
+                "/usr/share/fonts/**/NotoSansDevanagari-Bold.ttf",
                 "/usr/share/fonts/**/NotoSansDevanagari*.ttf",
-                "C:/Windows/Fonts/Nirmala*.ttf", "fonts/*.ttf"]:
+                "C:/Windows/Fonts/Nirmala*.ttf", "/Library/Fonts/*Devanagari*.ttf"]:
         hits = glob.glob(pat, recursive=True)
         if hits:
             return hits[0]
-    raise SystemExit("Devanagari font not found. Set FONT_PATH.")
+    raise SystemExit("Devanagari font not found. Put NotoSansDevanagari-Bold.ttf in ./fonts or set FONT_PATH.")
 
 
 def font(size):
     return ImageFont.truetype(find_font(), size, layout_engine=ImageFont.Layout.RAQM)
 
 
-FPS = 24
-GOLD = (255, 214, 120)
-PALETTES = [
-    ((22, 6, 4), (120, 45, 8), (255, 170, 60)),     # saffron
-    ((8, 8, 30), (45, 30, 95), (150, 170, 255)),    # night indigo
-    ((30, 4, 10), (125, 25, 30), (255, 150, 90)),   # maroon
-]
-GROUND = 1700
-ZOOM = 1.12  # slow camera push-in over the whole reel
+def latin_font(size):
+    for p in ["/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "C:/Windows/Fonts/arialbd.ttf",
+              "/Library/Fonts/Arial Bold.ttf", "/System/Library/Fonts/Helvetica.ttc"]:
+        if os.path.exists(p):
+            return ImageFont.truetype(p, size)
+    return font(size)
 
 
-def temple(img):
+# ------------------------------------------------------- text sprites (gold words)
+PUNCT = ",।?.!\"'“”‘’:;-–—…"
+
+
+def norm(w):
+    return w.strip(PUNCT)
+
+
+def text_sprite(text, highlights, size, max_lines, line_gap=1.45, maxw=W - 150):
+    """Centered white text, words listed in `highlights` in gold. Shrinks to fit max_lines."""
+    hl = {norm(x) for ph in (highlights or []) for x in str(ph).split()}
+    tmp = ImageDraw.Draw(Image.new("RGBA", (W, 10)))
+    while True:
+        f = font(size)
+        space = tmp.textlength(" ", font=f)
+        lines, cur = [[]], 0
+        for w in text.split():
+            ww = tmp.textlength(w, font=f)
+            add = ww if not lines[-1] else ww + space
+            if cur + add > maxw and lines[-1]:
+                lines.append([])
+                cur, add = 0, ww
+            lines[-1].append((w, ww))
+            cur += add
+        if len(lines) <= max_lines or size <= 40:
+            break
+        size -= 4
+    lh = int(size * line_gap)
+    img = Image.new("RGBA", (W, lh * len(lines) + 20), (0, 0, 0, 0))
     d = ImageDraw.Draw(img)
-    c = (12, 4, 3)
-    d.rectangle((0, GROUND, W, H), fill=c)
-
-    def tower(cx, w, h, tiers):
-        y, tw, step = GROUND, w, h // tiers
-        for _ in range(tiers):
-            d.polygon([(cx - tw // 2, y), (cx + tw // 2, y),
-                       (cx + tw // 2 - 14, y - step), (cx - tw // 2 + 14, y - step)], fill=c)
-            y -= step
-            tw = int(tw * 0.8)
-        d.polygon([(cx - tw // 2, y), (cx + tw // 2, y), (cx, y - int(step * 1.3))], fill=c)
-        top = y - int(step * 1.3)
-        d.ellipse((cx - 9, top - 18, cx + 9, top), fill=c)
-        d.line((cx, top - 18, cx, top - 60), fill=c, width=4)
-        d.polygon([(cx, top - 60), (cx + 34, top - 48), (cx, top - 36)], fill=c)
-
-    tower(W // 2, 300, 300, 6)
-    tower(W // 2 - 330, 190, 190, 5)
-    tower(W // 2 + 330, 190, 190, 5)
-    tower(W // 2 - 520, 120, 110, 4)
-    tower(W // 2 + 520, 120, 110, 4)
-    d.rounded_rectangle((W // 2 - 26, GROUND - 90, W // 2 + 26, GROUND), radius=26,
-                        fill=(255, 190, 90))
-
-
-def make_base(pal):
-    files = [f for e in ("jpg", "jpeg", "png") for f in Path("backgrounds").glob(f"*.{e}")]
-    if files:
-        img = ImageOps.fit(Image.open(random.choice(files)).convert("RGB"), (W, H))
-        img = Image.blend(img, Image.new("RGB", (W, H)), 0.55)
-    else:
-        top, bot, glow = (np.array(p) for p in pal)
-        y = np.linspace(0, 1, H)[:, None, None]
-        img = Image.fromarray(((top + (bot - top) * y) * np.ones((H, W, 3))).astype("uint8"))
-        g = Image.new("RGB", (W, H))
-        ImageDraw.Draw(g).ellipse((W // 2 - 400, 160, W // 2 + 400, 960), fill=tuple(int(v) for v in glow))
-        img = Image.blend(img, g.filter(ImageFilter.GaussianBlur(160)), 0.40)
-    temple(img)
+    for li, ln in enumerate(lines):
+        total = sum(ww for _, ww in ln) + space * (len(ln) - 1)
+        x = (W - total) / 2
+        for w, ww in ln:
+            d.text((x, 10 + li * lh), w, font=f, fill=(GOLD if norm(w) in hl else WHITE) + (255,))
+            x += ww + space
     return img
 
 
-def make_stars(n=70):
-    """Twinkling stars: (x, y, radius, speed, phase). Drawn live, so they animate."""
-    rng = random.Random(7)
-    return [(rng.randint(0, W), rng.randint(0, 900), rng.choice([1, 1, 2, 3]),
-             rng.uniform(1.5, 4.0), rng.uniform(0, 6.28)) for _ in range(n)]
+def auto_highlights(line):
+    """Fallback when a story has no highlight list: gold = the two longest words."""
+    ws = sorted({norm(w) for w in line.split() if len(norm(w)) > 3}, key=len, reverse=True)
+    return ws[:2]
 
 
-def make_mandala(size=700):
-    c = size // 2
-    out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+def instagram_icon(size):
+    yy, xx = np.mgrid[0:size, 0:size]
+    t = np.clip((xx + (size - yy)) / (2.0 * size), 0, 1)[..., None]
+    stops = np.array([(253, 200, 48), (238, 42, 123), (98, 40, 215)], dtype=float)
+    col = np.where(t < 0.5, stops[0] + (stops[1] - stops[0]) * (t * 2),
+                   stops[1] + (stops[2] - stops[1]) * ((t - 0.5) * 2))
+    ic = Image.fromarray(col.astype("uint8"), "RGB").convert("RGBA")
+    m = Image.new("L", (size, size), 0)
+    ImageDraw.Draw(m).rounded_rectangle((0, 0, size - 1, size - 1), radius=int(size * .26), fill=255)
+    ic.putalpha(m)
+    d, p, lw = ImageDraw.Draw(ic), int(size * .2), max(3, size // 20)
+    d.rounded_rectangle((p, p, size - p, size - p), radius=int(size * .17), outline=WHITE, width=lw)
+    c, r = size // 2, int(size * .19)
+    d.ellipse((c - r, c - r, c + r, c + r), outline=WHITE, width=lw)
+    d.ellipse((size - p - int(size * .12), p + int(size * .05),
+               size - p - int(size * .05), p + int(size * .12)), fill=WHITE)
+    return ic
 
-    def ring(n, r_in, r_out, pw, alpha):
-        layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-        for k in range(n):
-            p = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-            ImageDraw.Draw(p).ellipse((c - pw, c - r_out, c + pw, c - r_in),
-                                      outline=GOLD + (alpha,), width=4)
-            layer = Image.alpha_composite(layer, p.rotate(k * 360 / n, resample=Image.BICUBIC, center=(c, c)))
-        return layer
 
-    for n, ri, ro, pw, a in [(24, 225, 345, 26, 140), (16, 150, 270, 36, 190), (12, 80, 180, 34, 230)]:
-        out = Image.alpha_composite(out, ring(n, ri, ro, pw, a))
-    d = ImageDraw.Draw(out)
-    for r, w in [(348, 5), (334, 2), (70, 3)]:
-        d.ellipse((c - r, c - r, c + r, c + r), outline=GOLD + (200,), width=w)
+def handle_sprite(size=34):
+    """Small Instagram icon + @handle watermark (like the reference reel)."""
+    f = latin_font(size)
+    t = f"@{HANDLE}"
+    tw = int(ImageDraw.Draw(Image.new("L", (10, 10))).textlength(t, font=f))
+    ic = instagram_icon(size + 6)
+    img = Image.new("RGBA", (tw + ic.width + 14, ic.height + 4), (0, 0, 0, 0))
+    img.paste(ic, (0, 2), ic)
+    ImageDraw.Draw(img).text((ic.width + 12, 2), t, font=f, fill=(255, 255, 255, 235))
+    return img
+
+
+# ----------------------------------------------------------- procedural cartoon scene
+SKIES = [((255, 222, 170), (247, 160, 98)), ((250, 205, 150), (232, 120, 84)),
+         ((135, 185, 230), (252, 228, 182)), ((46, 48, 104), (206, 118, 96))]
+KURTAS = [(240, 172, 44), (62, 104, 164), (182, 62, 62), (72, 142, 92), (150, 84, 160)]
+
+
+def draw_person(d, cx, gy, s, kurta, smile=True):
+    skin, dark = (238, 188, 140), (28, 20, 18)
+    d.ellipse((cx - 38 * s, gy - 10 * s, cx + 38 * s, gy + 8 * s), fill=(0, 0, 0, 60) if d.im.mode == "RGBA" else (150, 110, 70))
+    for dx in (-14, 14):                                              # legs / dhoti
+        d.rounded_rectangle((cx + (dx - 11) * s, gy - 82 * s, cx + (dx + 11) * s, gy - 8 * s), radius=int(8 * s), fill=(246, 240, 228))
+        d.ellipse((cx + (dx - 13) * s, gy - 16 * s, cx + (dx + 15) * s, gy), fill=dark)
+    d.rounded_rectangle((cx - 34 * s, gy - 160 * s, cx + 34 * s, gy - 70 * s), radius=int(20 * s), fill=kurta)
+    for sx in (-1, 1):                                                # arms
+        d.line((cx + sx * 32 * s, gy - 148 * s, cx + sx * 50 * s, gy - 96 * s), fill=kurta, width=int(15 * s))
+        d.ellipse((cx + sx * 50 * s - 8 * s, gy - 104 * s, cx + sx * 50 * s + 8 * s, gy - 88 * s), fill=skin)
+    d.rectangle((cx - 8 * s, gy - 176 * s, cx + 8 * s, gy - 158 * s), fill=skin)   # neck
+    hy = gy - 200 * s
+    d.ellipse((cx - 36 * s, hy - 38 * s, cx + 36 * s, hy + 38 * s), fill=skin)      # head
+    d.pieslice((cx - 38 * s, hy - 42 * s, cx + 38 * s, hy + 30 * s), 180, 360, fill=dark)  # hair
+    for ex in (-13, 13):
+        d.ellipse((cx + ex * s - 3.5 * s, hy - 2 * s, cx + ex * s + 3.5 * s, hy + 6 * s), fill=dark)
+    if smile:
+        d.arc((cx - 12 * s, hy + 8 * s, cx + 12 * s, hy + 24 * s), 20, 160, fill=dark, width=max(2, int(3 * s)))
+    else:
+        d.line((cx - 8 * s, hy + 18 * s, cx + 8 * s, hy + 18 * s), fill=dark, width=max(2, int(3 * s)))
+
+
+def procedural_scene(i, n, seed):
+    """Flat village scene used when no AI image is available."""
+    rng = random.Random(seed * 131 + i)
+    S = BIG
+    top, bot = SKIES[1] if i == n - 1 else SKIES[(i * 2 + seed) % len(SKIES)]
+    y = np.linspace(0, 1, S)[:, None, None]
+    sky = (np.array(top) + (np.array(bot) - np.array(top)) * y) * np.ones((S, S, 3))
+    img = Image.fromarray(sky.astype("uint8"))
+    d = ImageDraw.Draw(img)
+    gy = int(S * .74)
+    sx, sy = rng.randint(250, 950), rng.randint(150, 330)
+    glow = Image.new("RGB", (S, S))
+    ImageDraw.Draw(glow).ellipse((sx - 150, sy - 150, sx + 150, sy + 150), fill=(255, 235, 190))
+    img = Image.blend(img, glow.filter(ImageFilter.GaussianBlur(70)), .35)
+    d = ImageDraw.Draw(img)
+    d.ellipse((sx - 55, sy - 55, sx + 55, sy + 55), fill=(255, 240, 200))
+    for k, col in enumerate([(120, 96, 120), (92, 108, 86)]):         # hills
+        pts = [(0, gy)] + [(x, gy - 120 + k * 50 - int(70 * math.sin(x / 190 + k * 2 + seed))) for x in range(0, S + 60, 60)] + [(S, gy)]
+        d.polygon(pts, fill=col)
+    d.rectangle((0, gy, S, S), fill=(176, 120, 76))
+    d.rectangle((0, gy, S, gy + 14), fill=(142, 94, 58))
+    hx = rng.choice([140, 760])                                       # house
+    d.rectangle((hx, gy - 330, hx + 340, gy), fill=(206, 112, 78))
+    d.polygon([(hx - 30, gy - 330), (hx + 370, gy - 330), (hx + 300, gy - 410), (hx + 40, gy - 410)], fill=(98, 56, 40))
+    d.rectangle((hx + 40, gy - 230, hx + 130, gy), fill=(52, 34, 28))
+    d.rectangle((hx + 205, gy - 250, hx + 295, gy - 160), fill=(255, 218, 130), outline=(98, 56, 40), width=8)
+    tx = S - hx - 200 if hx < 500 else 120                             # tree
+    d.rectangle((tx - 18, gy - 250, tx + 18, gy), fill=(92, 60, 40))
+    for ox, oy, r in [(0, -300, 110), (-70, -240, 80), (70, -240, 80)]:
+        d.ellipse((tx + ox - r, gy + oy - r, tx + ox + r, gy + oy + r), fill=(74, 130, 76))
+    for px in rng.sample(range(40, S - 40, 90), 2):                    # clay pots
+        d.ellipse((px - 26, gy + 40, px + 26, gy + 100), fill=(166, 82, 52))
+    a = rng.randint(380, 560)
+    draw_person(d, a, gy + 120, 1.55, rng.choice(KURTAS), smile=(i % 3 != 1))
+    if rng.random() < .65:
+        draw_person(d, a + rng.randint(230, 330), gy + 120, 1.4, rng.choice(KURTAS), smile=True)
+    return img
+
+
+# ------------------------------------------------------------ AI scene images
+def gen_image_gemini(prompt, path):
+    key = os.getenv("GEMINI_API_KEY")
+    if not key:
+        return False
+    model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
+    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+                      headers={"x-goog-api-key": key}, timeout=120,
+                      json={"contents": [{"parts": [{"text": prompt}]}],
+                            "generationConfig": {"responseModalities": ["IMAGE"]}})
+    r.raise_for_status()
+    for p in r.json()["candidates"][0]["content"]["parts"]:
+        dat = p.get("inlineData") or p.get("inline_data")
+        if dat:
+            Path(path).write_bytes(base64.b64decode(dat["data"]))
+            return True
+    return False
+
+
+def gen_image_pollinations(prompt, path, seed):
+    r = requests.get(f"https://image.pollinations.ai/prompt/{quote(prompt)}",
+                     params={"width": 1024, "height": 1024, "nologo": "true", "seed": seed}, timeout=120)
+    if r.ok and r.headers.get("content-type", "").startswith("image"):
+        Path(path).write_bytes(r.content)
+        return True
+    return False
+
+
+def fetch_scene(prompt, path, seed):
+    """Returns a PIL image or None. Tries Gemini image model, then Pollinations (free, no key)."""
+    order = {"auto": ["gemini", "pollinations"], "gemini": ["gemini"],
+             "pollinations": ["pollinations"], "procedural": []}.get(IMAGE_PROVIDER, [])
+    for prov in order:
+        for _ in range(2):
+            try:
+                ok = gen_image_gemini(prompt, path) if prov == "gemini" else gen_image_pollinations(prompt, path, seed)
+                if ok:
+                    return Image.open(path).convert("RGB")
+            except Exception as e:
+                print(f"  {prov} image failed:", str(e)[:120])
+                time.sleep(3)
+    return None
+
+
+def prepare_scenes(item, tmp):
+    lines = item["line_list"]
+    n = len(lines)
+    prompts = item.get("scenes") if len(item.get("scenes") or []) == n else None
+    seed = int(time.time()) % 1000
+    out = []
+    for i in range(n):
+        img = None
+        if prompts:
+            full = f"{prompts[i]}. Style: {STYLE}. Same characters as before: {item.get('character', '')}"
+            img = fetch_scene(full, f"{tmp}/scene{i}.png", seed + i)
+            print(f"scene {i + 1}/{n}:", "AI image" if img else "procedural fallback")
+        if img is None:
+            img = procedural_scene(i, n, seed)
+        out.append(ImageOps.fit(img, (BIG, BIG), Image.LANCZOS))
     return out
 
 
-def make_om(size=360):
-    img = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    f = font(260)
-    bb = d.textbbox((0, 0), "ॐ", font=f)
-    d.text(((size - (bb[2] - bb[0])) / 2 - bb[0], (size - (bb[3] - bb[1])) / 2 - bb[1]),
-           "ॐ", font=f, fill=GOLD + (255,))
-    return img
-
-
-def wrap(draw, text, fnt, maxw):
-    lines, cur = [], ""
-    for word in text.split():
-        t = f"{cur} {word}".strip()
-        if draw.textlength(t, font=fnt) <= maxw:
-            cur = t
-        else:
-            lines.append(cur)
-            cur = word
-    return lines + [cur]
-
-
-def caption_sprite(text):
-    """Returns (render(k), word_weights, y). render(k) draws the first k words, the newest
-    one in gold, so the caption is revealed word by word like a karaoke line."""
-    f, lh = font(74), 112
-    tmp = ImageDraw.Draw(Image.new("RGBA", (W, 10)))
-    lines = wrap(tmp, text, f, W - 220)
-    bh = len(lines) * lh + 70
-    box = Image.new("RGBA", (W, bh), (0, 0, 0, 0))
-    ImageDraw.Draw(box).rounded_rectangle((50, 0, W - 50, bh - 1), radius=44,
-                                          fill=(0, 0, 0, 130), outline=GOLD + (120,), width=3)
-    words = []
-    for li, ln in enumerate(lines):
-        ws = ln.split()
-        x0 = (W - tmp.textlength(ln, font=f)) / 2
-        for j, w in enumerate(ws):
-            x = x0 + tmp.textlength(" ".join(ws[:j + 1]), font=f) - tmp.textlength(w, font=f)
-            words.append((w, x, 35 + li * lh))
-
-    def render(k):
-        img = box.copy()
-        d = ImageDraw.Draw(img)
-        for idx, (w, x, y) in enumerate(words[:k]):
-            col = GOLD + (255,) if idx == k - 1 else (255, 246, 228, 255)
-            d.text((x, y), w, font=f, fill=col)
-        return img
-
-    return render, [max(1, len(w)) for w, _, _ in words], 1150 - bh // 2
-
-
-def title_sprite(text="।। गरुड़ पुराण ।।"):
-    img = Image.new("RGBA", (W, 130), (0, 0, 0, 0))
-    d = ImageDraw.Draw(img)
-    f, t = font(64), text
-    d.text(((W - d.textlength(t, font=f)) / 2, 20), t, font=f, fill=GOLD + (255,))
-    return img
-
-
-def glow_array(size=360, radius=105, peak=190):
-    yy, xx = np.mgrid[0:size, 0:size] - size / 2
-    return peak * np.exp(-((xx ** 2 + yy ** 2) / radius ** 2))
-
-
-def draw_diya(img, cx, cy, t, seed, glow):
-    k = 1 + 0.12 * math.sin(t * 9 + seed) + 0.06 * math.sin(t * 17 + seed * 2)
-    rgba = np.zeros(glow.shape + (4,), dtype="uint8")
-    rgba[..., 0], rgba[..., 1], rgba[..., 2] = 255, 170, 60
-    rgba[..., 3] = np.clip(glow * k, 0, 255).astype("uint8")
-    s = Image.fromarray(rgba, "RGBA")
-    img.paste(s, (cx - s.width // 2, cy - 40 - s.height // 2), s)
-    d = ImageDraw.Draw(img)
-    d.chord((cx - 62, cy - 14, cx + 62, cy + 46), 0, 180, fill=(170, 80, 22))
-    d.ellipse((cx - 16, cy - int(66 * k), cx + 16, cy + 4), fill=(255, 196, 60))
-    d.ellipse((cx - 8, cy - int(40 * k), cx + 8, cy + 2), fill=(255, 246, 205))
-
-
-def make_particles(n=48):
-    rng = random.Random(11)
-    return [(rng.uniform(0, W), rng.uniform(0, GROUND), rng.uniform(28, 75),
-             rng.uniform(2, 5), rng.uniform(0, 6.28)) for _ in range(n)]
-
-
-async def tts(text, path, rate="-8%", pitch="+0Hz"):
+# --------------------------------------------------------------------- voice
+async def tts(text, path, rate, pitch):
     await edge_tts.Communicate(text, VOICE, rate=rate, pitch=pitch).save(path)
 
 
 def prosody(i, n):
-    """Storyteller delivery: lively hook, varied middle, solemn lesson, warm question.
-    Returns (rate, pitch, pause_after_seconds)."""
+    """Warm storyteller delivery. Returns (rate, pitch, pause_after_seconds).
+    Pauses are short so the narration flows like the reference reel."""
     if i == 0:
-        return "-2%", "+3Hz", 0.8          # curious, energetic hook
+        return "-4%", "+2Hz", 0.35       # curious hook
     if i == n - 1:
-        return "-6%", "+4Hz", 0.5          # friendly closing question
+        return "-8%", "+3Hz", 0.5        # friendly closing question
     if i == n - 2:
-        return "-16%", "-4Hz", 1.0         # slow, serious lesson
-    wave_ = [("-9%", "+0Hz"), ("-12%", "-2Hz"), ("-7%", "+2Hz"), ("-13%", "-1Hz")]
-    r, p = wave_[i % 4]
-    return r, p, 0.6
+        return "-14%", "-3Hz", 0.45      # slow, serious lesson
+    r, p = [("-9%", "+0Hz"), ("-11%", "-2Hz"), ("-7%", "+1Hz"), ("-12%", "-1Hz")][i % 4]
+    return r, p, 0.25
+
+
+def make_voice(lines, tmp):
+    clips, starts, durs, t = [], [], [], 0.0
+    for i, line in enumerate(lines):
+        rate, pitch, pause = prosody(i, len(lines))
+        mp3 = f"{tmp}/v{i}.mp3"
+        for attempt in range(3):
+            try:
+                asyncio.run(tts(line, mp3, rate, pitch))
+                break
+            except Exception as e:
+                if attempt == 2:
+                    raise
+                print("tts retry:", e)
+                time.sleep(2)
+        a = AudioFileClip(mp3)
+        clips.append(a.set_start(t))
+        starts.append(t)
+        durs.append(a.duration + pause)
+        t += a.duration + pause
+    return clips, starts, durs
 
 
 def make_music(path, dur, sr=22050):
@@ -237,102 +331,113 @@ def make_music(path, dur, sr=22050):
         w.writeframes(pcm.tobytes())
 
 
-def build_video(lines, out, title_text="।। गरुड़ पुराण ।।"):
+# --------------------------------------------------------------------- video
+def soft_dot(r):
+    s = r * 7
+    m = Image.new("L", (s, s), 0)
+    ImageDraw.Draw(m).ellipse((s / 2 - r, s / 2 - r, s / 2 + r, s / 2 + r), fill=255)
+    return m.filter(ImageFilter.GaussianBlur(r * 0.9))
+
+
+def build_video(item, out):
     tmp = tempfile.mkdtemp()
-    pal = random.choice(PALETTES)
-    base, mandala, om = make_base(pal), make_mandala(), make_om()
-    mandala_in = mandala.resize((430, 430), Image.LANCZOS)      # counter-rotating inner mandala
-    big = base.resize((int(W * ZOOM), int(H * ZOOM)), Image.BICUBIC)  # for the slow push-in
-    title, glow, parts = title_sprite(title_text), glow_array(), make_particles()
-    stars = make_stars()
-    voices, starts, pauses, total = [], [], [], 0.0
-    for i, line in enumerate(lines):
-        mp3 = f"{tmp}/{i}.mp3"
-        rate, pitch, pause = prosody(i, len(lines))
-        asyncio.run(tts(line, mp3, rate, pitch))
-        a = AudioFileClip(mp3)
-        voices.append(a)
-        starts.append(total)
-        pauses.append(pause)
-        total += a.duration + pause
-    TOTAL = max(total, 1.0)
+    lines = item["line_list"]
+    n = len(lines)
+    hls = item.get("highlights")
+    if not (isinstance(hls, list) and len(hls) == n):
+        hls = [auto_highlights(l) for l in lines]
 
-    def make_clip(i, line, a, s0, pause):
-        render, weights, cap_y = caption_sprite(line)
-        span, wsum = max(0.3, a.duration * 0.9), sum(weights)
-        word_t, acc = [], 0
-        for w in weights:                      # when each word appears (proportional to length)
-            word_t.append(span * acc / wsum)
-            acc += w
-        last = {"k": -1, "img": None}
+    title = re.sub(r"[।|]+", "", item.get("title", "गरुड़ पुराण कथा")).strip()
+    t_hl = item.get("title_highlight") or title.split()[-1]
+    title_img = text_sprite(title, [t_hl], 74, 2, line_gap=1.35, maxw=W - 140)
+    cap_imgs = [text_sprite(l, hls[i], 62, 3) for i, l in enumerate(lines)]
 
-        def frame(t):
-            T = t + s0
-            # 1) camera: slow push-in with a gentle sideways drift
-            s = 1 + (ZOOM - 1) * (T / TOTAL)
-            cw, ch = big.width / s, big.height / s
-            left = (big.width - cw) / 2 + 14 * math.sin(T * 0.35)
-            left = min(max(left, 0), big.width - cw)
-            top = (big.height - ch) / 2
-            img = big.crop((int(left), int(top), int(left + cw), int(top + ch))).resize(
-                (W, H), Image.BILINEAR)
+    scenes = prepare_scenes(item, tmp)
+    voice, starts, durs = make_voice(lines, tmp)
+    OUTRO, XF = 1.8, 0.4
+    speech_end = starts[-1] + durs[-1]
+    total = speech_end + OUTRO
+
+    # fixed overlays
+    vig = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, v - 120) * 1.5))  # dark corners
+    warm = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, 255 - v * 1.2) * 0.16))
+    dots = {r: soft_dot(r) for r in (3, 4, 6)}
+    rng = random.Random(5)
+    parts = [(rng.uniform(0, SC), rng.uniform(0, SC), rng.uniform(35, 90), rng.choice([3, 4, 6]),
+              rng.uniform(0, 6.28)) for _ in range(34)]
+    mark = handle_sprite()
+    ic_big, big_f = instagram_icon(200), latin_font(46)
+    base = Image.new("RGB", (W, H), (0, 0, 0))
+
+    def scene_frame(i, tl):
+        prog = min(1.0, max(0.0, tl / (durs[i] + XF)))
+        z = 1 + 0.10 * (prog if i % 2 == 0 else 1 - prog)
+        cs = SC / z
+        dx = (-30 + 60 * prog) * (1 if i % 3 else -1)
+        l = min(max((BIG - cs) / 2 + dx, 0), BIG - cs)
+        t = (BIG - cs) / 2 + 10 * math.sin(prog * 3 + i)
+        return scenes[i].resize((SC, SC), Image.BILINEAR, box=(l, t, l + cs, t + cs))
+
+    def frame(T):
+        T = min(T, total - 1e-3)
+        i = min(max(bisect.bisect_right(starts, T) - 1, 0), n - 1)
+        x = T - starts[i]
+        img = scene_frame(i, x)
+        if i > 0 and x < XF:
+            img = Image.blend(scene_frame(i - 1, durs[i - 1] + x), img, x / XF)
+        img.paste((255, 205, 120), (0, 0), warm)
+        img.paste((0, 0, 0), (0, 0), vig)
+        for px, py, sp, r, ph in parts:                                   # glowing floating specks
+            xx = px + 28 * math.sin(T * 0.7 + ph)
+            yy = (py - sp * T) % (SC + 60) - 30
+            b = 0.55 + 0.45 * math.sin(T * 2.2 + ph)
+            col = (int(255 * b), int(222 * b), int(150 * b))
+            m = dots[r]
+            img.paste(col, (int(xx - m.width / 2), int(yy - m.height / 2)), m)
+        mx = SC - mark.width - 36 if i % 2 == 0 else 36                    # watermark hops corners
+        my = 30 if i % 2 == 0 else SC - mark.height - 30
+        img.paste(mark, (mx, my), mark)
+
+        o = max(0.0, (T - speech_end) / OUTRO)                            # end card
+        if o > 0:
+            img = Image.blend(img, Image.new("RGB", (SC, SC), (10, 8, 8)), min(0.9, o * 0.9))
+            e = min(1, o * 1.5)
+            ic = ic_big.copy()
+            ic.putalpha(ic.getchannel("A").point(lambda v: int(v * e)))
+            img.paste(ic, ((SC - 200) // 2, SC // 2 - 150), ic)
             d = ImageDraw.Draw(img)
-            # 2) twinkling stars
-            for x, y, r, sp, ph in stars:
-                b = int(150 + 100 * math.sin(T * sp + ph))
-                d.ellipse((x - r, y - r, x + r, y + r), fill=(b, b - 10, max(0, b - 50)))
-            # 3) mandalas: outer clockwise, inner counter-clockwise
-            rot = mandala.rotate(-T * 5, resample=Image.BICUBIC)
-            img.paste(rot, (W // 2 - rot.width // 2, 560 - rot.height // 2), rot)
-            rot2 = mandala_in.rotate(T * 9, resample=Image.BICUBIC)
-            img.paste(rot2, (W // 2 - rot2.width // 2, 560 - rot2.height // 2), rot2)
-            # 4) breathing Om
-            k_om = 1 + 0.05 * math.sin(T * 1.6)
-            om_s = om.resize((int(om.width * k_om), int(om.height * k_om)), Image.BICUBIC)
-            img.paste(om_s, (W // 2 - om_s.width // 2, 560 - om_s.height // 2), om_s)
-            # 5) rising embers
-            d = ImageDraw.Draw(img)
-            for x, y0, sp, r, ph in parts:
-                x2, y2 = x + 25 * math.sin(T * 0.8 + ph), (y0 - sp * T) % GROUND
-                d.ellipse((x2 - r, y2 - r, x2 + r, y2 + r), fill=(255, 225, 150))
-            draw_diya(img, 190, 1800, T, 0, glow)
-            draw_diya(img, 890, 1800, T, 3, glow)
-            # 6) title + progress bar
-            img.paste(title, (0, 90), title)
-            d.rectangle((60, 52, W - 60, 57), fill=(70, 45, 25))
-            d.rectangle((60, 52, 60 + int((W - 120) * min(1, T / TOTAL)), 57), fill=GOLD)
-            # 7) caption: slides up + fades in, words appear one by one
-            k = sum(1 for wt in word_t if t >= wt)
-            if k:
-                if last["k"] != k:
-                    last["k"], last["img"] = k, render(k)
-                c = last["img"]
-                e = min(1.0, t / 0.4)
-                e = 1 - (1 - e) ** 3
-                if e < 1:
-                    c = c.copy()
-                    c.putalpha(c.getchannel("A").point(lambda v: int(v * e)))
-                img.paste(c, (0, cap_y + int(50 * (1 - e))), c)
-            return np.array(img)
+            tx = f"@{HANDLE}"
+            d.text(((SC - d.textlength(tx, font=big_f)) / 2, SC // 2 + 90), tx, font=big_f,
+                   fill=(int(255 * e), int(255 * e), int(255 * e)))
 
-        return VideoClip(frame, duration=a.duration + pause).set_audio(a)
+        canvas = base.copy()
+        canvas.paste(img, (0, TOP_H))
+        canvas.paste(title_img, (0, TITLE_CY - title_img.height // 2), title_img)
+        if o < 0.6:                                                       # caption fades in per line
+            c = cap_imgs[i]
+            e = 1 - (1 - min(1.0, x / 0.35)) ** 3
+            e *= 1 - o / 0.6
+            if e < 1:
+                c = c.copy()
+                c.putalpha(c.getchannel("A").point(lambda v: int(v * e)))
+            canvas.paste(c, (0, CAPTION_CY - c.height // 2 + int(24 * (1 - e))), c)
+        return np.array(canvas)
 
-    video = concatenate_videoclips(
-        [make_clip(i, ln, a, s, p) for i, (ln, a, s, p) in enumerate(zip(lines, voices, starts, pauses))],
-        method="compose")
-    music_path = f"{tmp}/music.wav"
+    video = VideoClip(frame, duration=total)
+
     songs = list(Path("music").glob("*.mp3"))
-    if songs:
-        music_path = str(random.choice(songs))
-    else:
-        make_music(music_path, video.duration + 1)
-    m = AudioFileClip(music_path).volumex(0.14)
-    m = m.subclip(0, min(m.duration, video.duration))
-    video = video.set_audio(CompositeAudioClip([video.audio, m]))
-    video.write_videofile(out, fps=FPS, codec="libx264", audio_codec="aac",
-                          ffmpeg_params=["-pix_fmt", "yuv420p"], logger=None)
+    music_path = str(random.choice(songs)) if songs else f"{tmp}/music.wav"
+    if not songs:
+        make_music(music_path, total + 1)
+    m = AudioFileClip(music_path).volumex(0.11)
+    m = m.subclip(0, min(m.duration, total)).audio_fadeout(1.5)
+    audio = CompositeAudioClip(voice + [m]).set_duration(total)
+    video.set_audio(audio).write_videofile(out, fps=FPS, codec="libx264", audio_codec="aac",
+                                           audio_fps=44100, bitrate="6000k",
+                                           ffmpeg_params=["-pix_fmt", "yuv420p"], logger=None)
 
 
+# ----------------------------------------------------------- Instagram posting
 def post_instagram(path, caption):
     """Upload the video file straight to Instagram (no hosting needed)."""
     ig, token = os.environ["IG_USER_ID"], os.environ["IG_TOKEN"]
@@ -411,18 +516,24 @@ def premise(n):
 def generate_story(n, key):
     (theme, moral), who, where = premise(n)
     model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    prompt = f"""Write a short original Hindi moral story for an Instagram reel (45-60 seconds when spoken).
+    prompt = f"""Write a short original Hindi moral story for an Instagram reel (35-45 seconds when spoken),
+told like a warm village storyteller (katha). It will be shown as a cartoon video, one scene per line.
 Theme: {theme}. Moral: {moral}.
 Main character: {who}. Setting: {where}.
 Rules:
-- Natural spoken Hindi in Devanagari only. No English words.
-- 7 or 8 lines. Each line is ONE short sentence (under 90 characters).
-- Line 1 is a curiosity hook. Then a simple story: character, problem, turning point, result.
+- Natural spoken Hindi in Devanagari only. No English words in the story lines.
+- 8 or 9 lines. Each line is ONE short sentence (under 80 characters).
+- Line 1 is a curiosity hook or a direct question to the viewer. Then a simple story: character, problem, turning point, result.
 - The last 2 lines: the lesson, mentioning "गरुड़ पुराण की सीख", then a short question for viewers to answer in comments.
 - Give the characters simple Indian names. Gentle and positive. NO hell, punishment, violence, death scenes, or graphic content.
 - Do not claim to quote the Garuda Purana. It is an original story inspired by its teachings.
+- "title": a catchy Hindi title of 2-4 words about the lesson. "title_highlight": the 1 word of the title to show in gold.
+- "highlights": for EVERY line, a list of 1-3 important words copied exactly from that line (they are shown in gold).
+- "character": ONE English sentence describing how the main characters look (age, clothes colours, hair) so every picture matches.
+- "scenes": for EVERY line, ONE English sentence describing the picture for that line (who, where, what they do, mood).
+  Show the characters from a distance in a village/temple/forest setting. No text in the picture.
 - Also write an Instagram caption in Hindi (2-3 short lines) and 7 hashtags mixing Hindi and English, including #गरुड़पुराण and #garudapuran.
-Return ONLY JSON: {{"line_list": ["..."], "caption": "..."}}"""
+Return ONLY JSON: {{"title": "...", "title_highlight": "...", "character": "...", "line_list": ["..."], "highlights": [["..."]], "scenes": ["..."], "caption": "..."}}"""
     url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
     last = None
     for _ in range(3):
@@ -435,12 +546,19 @@ Return ONLY JSON: {{"line_list": ["..."], "caption": "..."}}"""
             text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
             data = json.loads(text.strip().strip("`").replace("json\n", "", 1))
             lines = [str(x).strip() for x in data["line_list"]]
-            ok = (6 <= len(lines) <= 10 and all(0 < len(x) <= 130 for x in lines)
+            ok = (6 <= len(lines) <= 10 and all(0 < len(x) <= 120 for x in lines)
                   and all(any("\u0900" <= ch <= "\u097f" for ch in x) for x in lines)
                   and not any(b in " ".join(lines) for b in BANNED))
             if not ok:
                 raise ValueError("story failed checks")
-            return {"title": "।। गरुड़ पुराण कथा ।।", "line_list": lines,
+            hl = data.get("highlights")
+            scenes = data.get("scenes")
+            return {"title": str(data.get("title") or "गरुड़ पुराण कथा").strip(),
+                    "title_highlight": str(data.get("title_highlight") or "").strip(),
+                    "character": str(data.get("character") or "").strip(),
+                    "line_list": lines,
+                    "highlights": hl if isinstance(hl, list) and len(hl) == len(lines) else None,
+                    "scenes": [str(s) for s in scenes] if isinstance(scenes, list) and len(scenes) == len(lines) else None,
                     "caption": str(data["caption"]).strip(),
                     "meta": f"{theme} | {who} | {where}"}
         except Exception as e:  # retry
@@ -466,7 +584,7 @@ def main():
     item = get_story(n)
     print("Story", n, "|", item.get("meta", "backup story"))
     out = "reel.mp4"
-    build_video(item["line_list"], out, item.get("title", "।। गरुड़ पुराण कथा ।।"))
+    build_video(item, out)
     print("Video ready:", out)
     if DRY_RUN:
         print("DRY_RUN=1, skipping posting.")
