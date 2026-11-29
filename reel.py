@@ -28,7 +28,7 @@ BIG = 1320
 TITLE_CY, CAPTION_CY = 210, 1690
 GOLD = (248, 176, 40)
 WHITE = (255, 255, 255)
-INK = (34, 24, 18)
+INK = (32, 22, 16)
 
 VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")
 HANDLE = os.getenv("HANDLE", "garud_puran_vani")
@@ -40,7 +40,7 @@ DRY_RUN = os.getenv("DRY_RUN") == "1"
 GRAPH = "https://graph.facebook.com/v21.0"
 
 STYLE = (
-    "2D illustrated story scene in warm earthy tones, thin dark outlines, small expressive eyes, "
+    "2D illustrated story scene in warm earthy tones, thin black outlines, small expressive eyes, "
     "soft golden light beam, Indian village or temple or courtyard setting, clear visual storytelling, "
     "no text, no watermark, square composition"
 )
@@ -174,7 +174,10 @@ def text_sprite(text, highlights, size, max_lines, line_gap=1.35, maxw=W - 140):
 
 
 def auto_highlights(line):
-    skip = {"था", "थी", "थे", "है", "हैं", "और", "पर", "से", "को", "का", "की", "के", "में", "एक", "वह", "यह", "जो", "तो", "ही", "भी", "नहीं", "कहा", "बोला", "बोली"}
+    skip = {
+        "था", "थी", "थे", "है", "हैं", "और", "पर", "से", "को", "का", "की", "के",
+        "में", "एक", "वह", "यह", "जो", "तो", "ही", "भी", "नहीं", "कहा", "बोला", "बोली",
+    }
     ws = [norm(w) for w in line.split() if len(norm(w)) > 2 and norm(w) not in skip]
     ws.sort(key=len, reverse=True)
     return ws[:1]
@@ -217,28 +220,25 @@ def handle_sprite(size=30):
 
 # --------------------------------------------------- upgraded story cartoon scene
 PALETTES = [
-    ((46, 35, 28), (118, 86, 56), (176, 114, 66), (235, 185, 110)),
-    ((34, 38, 46), (76, 84, 96), (154, 98, 62), (242, 190, 112)),
-    ((48, 34, 24), (102, 74, 48), (186, 126, 72), (248, 202, 122)),
-    ((36, 44, 38), (74, 98, 76), (164, 108, 66), (236, 188, 114)),
+    ((56, 40, 28), (126, 90, 56), (186, 122, 68), (242, 192, 112)),
+    ((44, 42, 48), (86, 88, 98), (168, 108, 66), (246, 196, 116)),
+    ((58, 38, 26), (112, 78, 48), (194, 132, 74), (250, 206, 124)),
+    ((42, 48, 38), (82, 104, 78), (174, 114, 68), (240, 192, 116)),
 ]
-KURTAS = [(214, 152, 54), (72, 106, 146), (168, 76, 58), (94, 134, 92), (184, 124, 64)]
+KURTAS = [(218, 154, 52), (74, 108, 148), (174, 78, 56), (92, 136, 90), (188, 126, 62)]
 
 
 def draw_character(d, cx, gy, s, kurta, prop=None, happy=True):
-    skin, hair = (224, 174, 126), (38, 26, 20)
-    # ground shadow
-    d.ellipse((cx - 34 * s, gy - 6 * s, cx + 34 * s, gy + 8 * s), fill=(18, 12, 8))
-    # legs with thin outline
+    skin, hair = (228, 178, 130), (36, 24, 18)
+    d.ellipse((cx - 34 * s, gy - 6 * s, cx + 34 * s, gy + 8 * s), fill=(24, 16, 10))
     for dx in (-13, 13):
         d.rounded_rectangle(
             (cx + (dx - 9) * s, gy - 76 * s, cx + (dx + 9) * s, gy - 4 * s),
             radius=int(6 * s),
-            fill=(216, 204, 184),
+            fill=(224, 212, 192),
             outline=INK,
             width=max(2, int(3 * s)),
         )
-    # kurta torso
     d.rounded_rectangle(
         (cx - 28 * s, gy - 152 * s, cx + 28 * s, gy - 68 * s),
         radius=int(14 * s),
@@ -246,7 +246,6 @@ def draw_character(d, cx, gy, s, kurta, prop=None, happy=True):
         outline=INK,
         width=max(2, int(3 * s)),
     )
-    # arms
     for sx in (-1, 1):
         ax1, ay1 = cx + sx * 26 * s, gy - 140 * s
         ax2, ay2 = cx + sx * 46 * s, gy - 92 * s
@@ -258,7 +257,6 @@ def draw_character(d, cx, gy, s, kurta, prop=None, happy=True):
             outline=INK,
             width=max(2, int(2.5 * s)),
         )
-    # head
     hy = gy - 188 * s
     d.ellipse(
         (cx - 30 * s, hy - 32 * s, cx + 30 * s, hy + 32 * s),
@@ -266,8 +264,10 @@ def draw_character(d, cx, gy, s, kurta, prop=None, happy=True):
         outline=INK,
         width=max(2, int(3 * s)),
     )
-    d.pieslice((cx - 31 * s, hy - 34 * s, cx + 31 * s, hy + 8 * s), 180, 360, fill=hair, outline=INK, width=max(2, int(2.5 * s)))
-    # small subtle eyes & mouth
+    d.pieslice(
+        (cx - 31 * s, hy - 34 * s, cx + 31 * s, hy + 8 * s),
+        180, 360, fill=hair, outline=INK, width=max(2, int(2.5 * s)),
+    )
     for ex in (-11, 11):
         d.ellipse((cx + ex * s - 2.5 * s, hy + 2 * s, cx + ex * s + 2.5 * s, hy + 7 * s), fill=INK)
     if happy:
@@ -275,15 +275,14 @@ def draw_character(d, cx, gy, s, kurta, prop=None, happy=True):
     else:
         d.line((cx - 7 * s, hy + 16 * s, cx + 7 * s, hy + 16 * s), fill=INK, width=max(2, int(2.5 * s)))
 
-    # optional prop in front/side
     if prop == "pot":
-        px, py = cx + 64 * s, gy - 26 * s
-        d.ellipse((px - 22 * s, py - 24 * s, px + 22 * s, py + 24 * s), fill=(168, 92, 54), outline=INK, width=max(2, int(3 * s)))
+        px, py = cx + 66 * s, gy - 26 * s
+        d.ellipse((px - 22 * s, py - 24 * s, px + 22 * s, py + 24 * s), fill=(172, 94, 54), outline=INK, width=max(2, int(3 * s)))
         d.rectangle((px - 12 * s, py - 30 * s, px + 12 * s, py - 20 * s), fill=(142, 74, 42), outline=INK, width=max(2, int(2.5 * s)))
     elif prop == "offering":
         ox, oy = cx + 68 * s, gy - 18 * s
-        d.ellipse((ox - 28 * s, oy - 12 * s, ox + 28 * s, oy + 12 * s), fill=(198, 152, 92), outline=INK, width=max(2, int(3 * s)))
-        d.ellipse((ox - 14 * s, oy - 18 * s, ox + 14 * s, oy - 4 * s), fill=(242, 198, 118), outline=INK, width=max(2, int(2.5 * s)))
+        d.ellipse((ox - 28 * s, oy - 12 * s, ox + 28 * s, oy + 12 * s), fill=(202, 154, 92), outline=INK, width=max(2, int(3 * s)))
+        d.ellipse((ox - 14 * s, oy - 18 * s, ox + 14 * s, oy - 4 * s), fill=(246, 202, 120), outline=INK, width=max(2, int(2.5 * s)))
 
 
 def procedural_scene(i, n, seed, line_text=""):
@@ -294,11 +293,9 @@ def procedural_scene(i, n, seed, line_text=""):
     d = ImageDraw.Draw(img)
 
     gy = int(S * 0.75)
-    # warm wall & floor
     d.rectangle((0, gy, S, S), fill=floor_c)
     d.line((0, gy, S, gy), fill=INK, width=6)
 
-    # archway / doorway / window in background
     ax = rng.choice([260, 680, 920])
     d.rounded_rectangle(
         (ax - 95, gy - 340, ax + 95, gy),
@@ -308,27 +305,31 @@ def procedural_scene(i, n, seed, line_text=""):
         width=6,
     )
 
-    # warm lamp/diya with soft light beam
     lx, ly = ax + (155 if ax < 650 else -155), gy - 210
     beam = Image.new("RGBA", (S, S), (0, 0, 0, 0))
     bd = ImageDraw.Draw(beam)
-    bd.polygon([(lx, ly), (lx - 170, gy), (lx + 170, gy)], fill=glow_c + (55,))
-    bd.ellipse((lx - 110, ly - 110, lx + 110, ly + 110), fill=glow_c + (75,))
+    bd.polygon([(lx, ly), (lx - 170, gy), (lx + 170, gy)], fill=glow_c + (65,))
+    bd.ellipse((lx - 110, ly - 110, lx + 110, ly + 110), fill=glow_c + (85,))
     beam = beam.filter(ImageFilter.GaussianBlur(28))
     img = Image.alpha_composite(img.convert("RGBA"), beam).convert("RGB")
     d = ImageDraw.Draw(img)
-    d.ellipse((lx - 18, ly - 12, lx + 18, ly + 12), fill=(255, 224, 130), outline=INK, width=4)
+    d.ellipse((lx - 18, ly - 12, lx + 18, ly + 12), fill=(255, 226, 132), outline=INK, width=4)
 
-    # subtle background tree / foliage through opening
     tx = ax
     d.rectangle((tx - 12, gy - 220, tx + 12, gy), fill=(82, 54, 36), outline=INK, width=4)
     d.ellipse((tx - 72, gy - 310, tx + 72, gy - 170), fill=trim_c, outline=INK, width=5)
 
-    # characters based on story progression
     has_second = (i % 2 == 1) or ("और" in line_text) or ("ने" in line_text)
-    prop1 = "offering" if ("रोटी" in line_text or "दान" in line_text or "पानी" in line_text) else ("pot" if i % 3 == 0 else None)
+    prop1 = (
+        "offering"
+        if ("रोटी" in line_text or "दान" in line_text or "पानी" in line_text or "प्रसाद" in line_text)
+        else ("pot" if i % 3 == 0 else None)
+    )
     c1 = rng.randint(420, 560)
-    draw_character(d, c1, gy + 110, 1.55, KURTAS[i % len(KURTAS)], prop=prop1, happy=("दुख" not in line_text and "बंद" not in line_text))
+    draw_character(
+        d, c1, gy + 110, 1.55, KURTAS[i % len(KURTAS)],
+        prop=prop1, happy=("दुख" not in line_text and "बंद" not in line_text and "शर्मिंदा" not in line_text),
+    )
     if has_second:
         c2 = c1 + rng.randint(240, 320)
         draw_character(d, c2, gy + 110, 1.5, KURTAS[(i + 2) % len(KURTAS)], prop=None, happy=True)
@@ -395,15 +396,27 @@ def fetch_scene(prompt, path, seed):
     return None
 
 
+def fallback_prompts(lines, char_desc):
+    base_char = char_desc or "Indian villagers and sadhu in traditional clothes in warm daylight"
+    return [
+        f"Illustrated scene for this Hindi moral story moment: {line}. Characters: {base_char}."
+        for line in lines
+    ]
+
+
 def prepare_scenes(item, tmp):
     lines = item["line_list"]
     n = len(lines)
-    prompts = item.get("scenes") if len(item.get("scenes") or []) == n else None
+    prompts = (
+        item.get("scenes")
+        if len(item.get("scenes") or []) == n
+        else fallback_prompts(lines, item.get("character", ""))
+    )
     seed = int(time.time()) % 1000
     out = []
     for i in range(n):
         img = None
-        if prompts:
+        if IMAGE_PROVIDER != "procedural":
             full = f"{prompts[i]}. Style: {STYLE}. Same characters as before: {item.get('character', '')}"
             img = fetch_scene(full, f"{tmp}/scene{i}.png", seed + i)
             print(f"scene {i + 1}/{n}:", "AI image" if img else "procedural fallback")
@@ -574,8 +587,7 @@ def build_video(item, out):
     speech_end = starts[-1] + durs[-1]
     total = speech_end + OUTRO
 
-    # Group every 2 lines into a shared scene block so camera motion stays steady like reference
-    scene_group = [min(i // 2, n - 1) for i in range(n)]
+    scene_group = [min(i // 2, len(scenes) - 1) for i in range(n)]
 
     vig = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, v - 125) * 1.4))
     warm = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, 255 - v * 1.2) * 0.14))
@@ -609,7 +621,6 @@ def build_video(item, out):
         x = T - starts[i]
         sg = scene_group[i]
 
-        # compute elapsed & span within current scene group
         g_start_idx = next(idx for idx, g in enumerate(scene_group) if g == sg)
         g_end_idx = max(idx for idx, g in enumerate(scene_group) if g == sg)
         g_start = starts[g_start_idx]
@@ -636,7 +647,6 @@ def build_video(item, out):
             m = dots[r]
             img.paste(col, (int(xx - m.width / 2), int(yy - m.height / 2)), m)
 
-        # watermark shifts side cleanly across halves of the reel
         right_side = (T / max(1.0, total)) < 0.55
         mx = SC - mark.width - 34 if right_side else 34
         my = 28
