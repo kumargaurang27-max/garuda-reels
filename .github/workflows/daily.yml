@@ -1,13 +1,25 @@
 name: Daily Reel
 on:
   schedule:
-    - cron: "30 2 * * *"
+    - cron: "30 2 * * *"   # 8:00 AM IST
   workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Sirf video banao, post mat karo"
+        type: boolean
+        default: true
+
 permissions:
   contents: write
+
+concurrency:
+  group: daily-reel
+  cancel-in-progress: false
+
 jobs:
   post:
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -19,11 +31,8 @@ jobs:
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
-          R2_ENDPOINT: ${{ secrets.R2_ENDPOINT }}
-          R2_KEY: ${{ secrets.R2_KEY }}
-          R2_SECRET: ${{ secrets.R2_SECRET }}
-          R2_BUCKET: ${{ secrets.R2_BUCKET }}
-          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          DRY_RUN: ${{ inputs.dry_run == true && '1' || '0' }}
       - run: |
           git config user.name "reel-bot"
           git config user.email "reel-bot@users.noreply.github.com"
