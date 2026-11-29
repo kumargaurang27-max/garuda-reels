@@ -27,12 +27,62 @@ WHITE = (255, 255, 255)
 VOICE = os.getenv("VOICE", "hi-IN-MadhurNeural")   # female: hi-IN-SwaraNeural
 HANDLE = os.getenv("HANDLE", "katha.rahasya_")      # shown as @handle on the reel
 IMAGE_PROVIDER = os.getenv("IMAGE_PROVIDER", "auto")  # auto | gemini | pollinations | procedural
+TTS_PROVIDER = os.getenv("TTS_PROVIDER", "auto")      # auto | edge | gemini | gtts
+GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")    # Gemini TTS voice (e.g. Kore, Aoede = female)
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DRY_RUN = os.getenv("DRY_RUN") == "1"
 GRAPH = "https://graph.facebook.com/v21.0"
 
 STYLE = ("flat 2D vector cartoon illustration, Indian village, warm earthy colours, simple "
          "characters with round heads and small black dot eyes, soft golden light, clean shapes, "
          "no text, no watermark, square composition")
+
+
+# -------------------------------------------------- Gemini model auto-picker
+_models = {}
+
+
+def gemini_model(kind):
+    """Google retires model names often (gemini-2.5-flash now gives 404), so instead of a
+    hard-coded name we ask the API which models this key can use and take the newest one.
+    kind: text | image | tts.  You can still force a name with GEMINI_MODEL /
+    GEMINI_IMAGE_MODEL / GEMINI_TTS_MODEL."""
+    env = {"text": "GEMINI_MODEL", "image": "GEMINI_IMAGE_MODEL", "tts": "GEMINI_TTS_MODEL"}[kind]
+    if os.getenv(env):
+        return os.environ[env]
+    if kind in _models:
+        return _models[kind]
+    key = os.environ["GEMINI_API_KEY"]
+    names, token = [], None
+    while True:
+        r = requests.get(f"{GEMINI_BASE}/models", headers={"x-goog-api-key": key}, timeout=30,
+                         params={"pageSize": 1000, **({"pageToken": token} if token else {})})
+        r.raise_for_status()
+        j = r.json()
+        names += [m["name"].split("/")[-1] for m in j.get("models", [])
+                  if "generateContent" in m.get("supportedGenerationMethods", [])]
+        token = j.get("nextPageToken")
+        if not token:
+            break
+
+    def ver(n):
+        m = re.search(r"gemini-(\d+(?:\.\d+)*)", n)
+        return tuple(int(x) for x in m.group(1).split(".")) if m else (0,)
+
+    bad = ("image", "tts", "live", "audio", "omni", "robotics", "computer", "transcribe", "translate", "lite")
+    if kind == "text":
+        c = [n for n in names if re.fullmatch(r"gemini-[\d.]+-flash", n)] or \
+            [n for n in names if "flash" in n and not any(b in n for b in bad)]
+    elif kind == "image":
+        c = [n for n in names if "image" in n and "flash" in n] or [n for n in names if "image" in n]
+    else:
+        c = [n for n in names if "tts" in n and "flash" in n and "lite" not in n] or [n for n in names if "tts" in n]
+    if not c:
+        raise RuntimeError(f"no Gemini {kind} model available for this API key")
+    c.sort(key=lambda n: (ver(n), "preview" not in n), reverse=True)   # newest, stable first
+    _models[kind] = c[0]
+    print(f"using Gemini {kind} model: {c[0]}")
+    return c[0]
 
 
 # --------------------------------------------------------------------- fonts
@@ -209,11 +259,11 @@ def gen_image_gemini(prompt, path):
     key = os.getenv("GEMINI_API_KEY")
     if not key:
         return False
-    model = os.getenv("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image")
-    r = requests.post(f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
+    model = gemini_model("image")
+    r = requests.post(f"{GEMINI_BASE}/models/{model}:generateContent",
                       headers={"x-goog-api-key": key}, timeout=120,
                       json={"contents": [{"parts": [{"text": prompt}]}],
-                            "generationConfig": {"responseModalities": ["IMAGE"]}})
+                            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]}})
     r.raise_for_status()
     for p in r.json()["candidates"][0]["content"]["parts"]:
         dat = p.get("inlineData") or p.get("inline_data")
@@ -284,26 +334,91 @@ def prosody(i, n):
     return r, p, 0.25
 
 
+def style_hint(i, n):
+    if i == 0:
+        return "curious and energetic, pulling the listener in"
+    if i == n - 1:
+        return "warm and friendly, asking the listener a question"
+    if i == n - 2:
+        return "slow, calm and serious, like a wise elder stating the lesson"
+    return "like a warm village storyteller, calm and expressive"
+
+
+def tts_gemini(text, path, i, n):
+    """Gemini text-to-speech (uses the same GEMINI_API_KEY). Writes a .wav file."""
+    key = os.environ["GEMINI_API_KEY"]
+    model = gemini_model("tts")
+    body = {"contents": [{"parts": [{"text": f"Say this Hindi sentence {style_hint(i, n)}, in a natural Indian "
+                                              f"accent. Say only the sentence:\n{text}"}]}],
+            "generationConfig": {"responseModalities": ["AUDIO"],
+                                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GEMINI_VOICE}}}}}
+    for attempt in range(4):
+        r = requests.post(f"{GEMINI_BASE}/models/{model}:generateContent",
+                          headers={"x-goog-api-key": key}, json=body, timeout=120)
+        if r.status_code == 429:                       # free-tier rate limit: wait and retry
+            time.sleep(25 * (attempt + 1))
+            continue
+        r.raise_for_status()
+        part = r.json()["candidates"][0]["content"]["parts"][0]
+        dat = part.get("inlineData") or part.get("inline_data")
+        mime = dat.get("mimeType") or dat.get("mime_type") or ""
+        m = re.search(r"rate=(\d+)", mime)
+        with wave.open(path, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(int(m.group(1)) if m else 24000)
+            w.writeframes(base64.b64decode(dat["data"]))
+        return
+    raise RuntimeError("Gemini TTS rate limit")
+
+
+def tts_gtts(text, path):
+    from gtts import gTTS                              # last resort: Google Translate voice
+    gTTS(text, lang="hi", tld="co.in").save(path)
+
+
+def synth(prov, text, path, i, n):
+    if prov == "edge":
+        rate, pitch, _ = prosody(i, n)
+        asyncio.run(tts(text, path, rate, pitch))
+    elif prov == "gemini":
+        tts_gemini(text, path, i, n)
+    else:
+        tts_gtts(text, path)
+
+
 def make_voice(lines, tmp):
-    clips, starts, durs, t = [], [], [], 0.0
-    for i, line in enumerate(lines):
-        rate, pitch, pause = prosody(i, len(lines))
-        mp3 = f"{tmp}/v{i}.mp3"
-        for attempt in range(3):
-            try:
-                asyncio.run(tts(line, mp3, rate, pitch))
-                break
-            except Exception as e:
-                if attempt == 2:
-                    raise
-                print("tts retry:", e)
-                time.sleep(2)
-        a = AudioFileClip(mp3)
-        clips.append(a.set_start(t))
-        starts.append(t)
-        durs.append(a.duration + pause)
-        t += a.duration + pause
-    return clips, starts, durs
+    """One voice for the whole reel. Tries edge-tts first (free). If Microsoft refuses
+    (it often blocks GitHub servers) it switches to Gemini TTS, then gTTS, and re-records
+    every line with that same provider so the voice never changes mid-story."""
+    provs = [TTS_PROVIDER] if TTS_PROVIDER != "auto" else \
+        ["edge"] + (["gemini"] if os.getenv("GEMINI_API_KEY") else []) + ["gtts"]
+    n = len(lines)
+    for prov in provs:
+        try:
+            clips, starts, durs, t = [], [], [], 0.0
+            for i, line in enumerate(lines):
+                path = f"{tmp}/v{i}_{prov}.{'wav' if prov == 'gemini' else 'mp3'}"
+                for attempt in range(2 if prov == "edge" else 3):
+                    try:
+                        synth(prov, line, path, i, n)
+                        break
+                    except Exception as e:
+                        print(f"{prov} voice failed on line {i + 1}: {str(e)[:100]}")
+                        if attempt == (1 if prov == "edge" else 2):
+                            raise
+                        time.sleep(2)
+                a = AudioFileClip(path)
+                pause = prosody(i, n)[2]
+                clips.append(a.set_start(t))
+                starts.append(t)
+                durs.append(a.duration + pause)
+                t += a.duration + pause
+            print("voice provider:", prov)
+            return clips, starts, durs
+        except Exception as e:
+            print(f"-> giving up on {prov} voice, trying next ({str(e)[:80]})")
+    raise RuntimeError("All voice providers failed")
 
 
 def make_music(path, dur, sr=22050):
@@ -515,7 +630,7 @@ def premise(n):
 
 def generate_story(n, key):
     (theme, moral), who, where = premise(n)
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
+    model = gemini_model("text")
     prompt = f"""Write a short original Hindi moral story for an Instagram reel (35-45 seconds when spoken),
 told like a warm village storyteller (katha). It will be shown as a cartoon video, one scene per line.
 Theme: {theme}. Moral: {moral}.
@@ -534,7 +649,7 @@ Rules:
   Show the characters from a distance in a village/temple/forest setting. No text in the picture.
 - Also write an Instagram caption in Hindi (2-3 short lines) and 7 hashtags mixing Hindi and English, including #गरुड़पुराण and #garudapuran.
 Return ONLY JSON: {{"title": "...", "title_highlight": "...", "character": "...", "line_list": ["..."], "highlights": [["..."]], "scenes": ["..."], "caption": "..."}}"""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    url = f"{GEMINI_BASE}/models/{model}:generateContent"
     last = None
     for _ in range(3):
         try:
