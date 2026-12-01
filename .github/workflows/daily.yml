@@ -1,4 +1,5 @@
 name: Daily Reel
+
 on:
   schedule:
     - cron: "30 2 * * *"   # 8:00 AM IST
@@ -22,32 +23,43 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
+
       - run: sudo apt-get update && sudo apt-get install -y ffmpeg libraqm0 libfribidi0 fonts-noto-core fonts-dejavu-core
+
       - run: pip install -r requirements.txt
+
       - run: python reel.py
         env:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
           IG_TOKEN: ${{ secrets.IG_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           SARVAM_API_KEY: ${{ secrets.SARVAM_API_KEY }}
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           SARVAM_SPEAKER: shubh
-          DRY_RUN: ${{ inputs.dry_run == true && '1' || '0' }}
+          DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
           HANDLE: garud_puran_vani
           VOICE: hi-IN-MadhurNeural
           IMAGE_PROVIDER: procedural
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: reel
           path: reel.mp4
           if-no-files-found: ignore
+
       - run: |
           git config user.name "reel-bot"
           git config user.email "reel-bot@users.noreply.github.com"
           git add posted.json
-          git commit -m "update posted index" || true
-          git push
-          
+          if ! git diff --cached --quiet; then
+            git commit -m "update posted index"
+            git pull --rebase origin main || true
+            git push
+          fi
