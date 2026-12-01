@@ -767,7 +767,7 @@ def post_instagram(path, caption):
         data={"media_type": "REELS", "upload_type": "resumable", "caption": caption, "access_token": token},
     )
     if not r.ok:
-        raise SystemExit(f"Container error: {r.text}")
+        raise RuntimeError(f"Container error: {r.text}")
     cid, uri = r.json()["id"], r.json()["uri"]
     size = os.path.getsize(path)
     with open(path, "rb") as f:
@@ -778,18 +778,18 @@ def post_instagram(path, caption):
         )
     print("upload:", up.status_code, up.text)
     if not up.ok:
-        raise SystemExit("Video upload failed")
+        raise RuntimeError("Video upload failed")
     for _ in range(40):
         s = requests.get(f"{GRAPH}/{cid}", params={"fields": "status_code", "access_token": token}).json()
         print("status:", s)
         if s.get("status_code") == "FINISHED":
             break
         if s.get("status_code") == "ERROR":
-            raise SystemExit(f"Processing failed: {s}")
+            raise RuntimeError(f"Processing failed: {s}")
         time.sleep(15)
     r = requests.post(f"{GRAPH}/{ig}/media_publish", data={"creation_id": cid, "access_token": token})
     if not r.ok:
-        raise SystemExit(f"Publish error: {r.text}")
+        raise RuntimeError(f"Publish error: {r.text}")
     print("Published:", r.json())
 
 
@@ -906,22 +906,23 @@ def premise(n):
 def generate_story(n, key):
     (theme, moral), who, where = premise(n)
     model = gemini_model("text")
-    prompt = f"""Write a short original Hindi moral story for an Instagram reel (35-45 seconds when spoken),
+    prompt = f"""Write a short original Hindi moral story for an Instagram reel and YouTube Short (35-45 seconds when spoken),
 told like a warm village storyteller (katha). It will be shown as a cartoon video.
 Theme: {theme}. Moral: {moral}.
 Main character: {who}. Setting: {where}.
 Rules:
 - Natural spoken Hindi in Devanagari only. No English words in the story lines.
 - 7 or 8 lines. Each line is ONE short sentence (under 65 characters).
-- Line 1 is a curiosity hook or a direct question to the viewer. Then a simple story: character, problem, turning point, result.
-- The last 2 lines: the lesson, mentioning "गरुड़ पुराण की सीख", then a short question for viewers to answer in comments.
+- Line 1 must be a sharp curiosity hook or direct tension/question (under 12 words) that stops scrolling immediately.
+- Middle lines: a simple story with character, problem, turning point, and clear outcome.
+- Last 2 lines: mention "गरुड़ पुराण की सीख", then end with a short 1-2 word choice question for comments (for example, asking viewers to reply with one of two Hindi words like "सत्य" or "क्षमा").
 - Give the characters simple Indian names. Gentle and positive. NO hell, punishment, violence, death scenes, or graphic content.
 - Do not claim to quote the Garuda Purana. It is an original story inspired by its teachings.
 - "title": a catchy Hindi title of 2-3 words about the lesson. "title_highlight": the 1 word of the title to show in gold.
 - "highlights": for EVERY line, a list of 1 important word copied exactly from that line (shown in gold).
 - "character": ONE English sentence describing how the main characters look (age, clothes colours, hair) so every picture matches.
 - "scenes": for EVERY line, ONE English sentence describing the picture for that line (who, where, what they do, mood). No text in the picture.
-- Also write an Instagram caption in Hindi (2-3 short lines) and 7 hashtags mixing Hindi and English, including #गरुड़पुराण and #garudapuran.
+- Also write a Hindi caption (2-3 short lines) that includes a save-worthy rule/checklist line ("सेव करके रखें:") and 7 hashtags mixing Hindi and English, including #गरुड़पुराण and #garudapuran.
 Return ONLY JSON: {{"title": "...", "title_highlight": "...", "character": "...", "line_list": ["..."], "highlights": [["..."]], "scenes": ["..."], "caption": "..."}}"""
     url = f"{GEMINI_BASE}/models/{model}:generateContent"
     last = None
@@ -993,9 +994,20 @@ def main():
         print("DRY_RUN=1, skipping posting.")
         return
 
-    post_instagram(out, item["caption"])
+    ig_posted = False
+    ig_error = None
+    if os.getenv("IG_USER_ID") and os.getenv("IG_TOKEN"):
+        try:
+            post_instagram(out, item["caption"])
+            ig_posted = True
+        except Exception as e:
+            ig_error = str(e)
+            print(f"Instagram posting failed: {e}")
+    else:
+        print("Instagram secrets missing, skipping Instagram post.")
 
     yt_video_id = None
+    yt_error = None
     if all(os.getenv(k) for k in ("YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN")):
         try:
             yt_video_id = post_youtube_short(
@@ -1004,19 +1016,29 @@ def main():
                 description=item.get("caption", ""),
             )
         except Exception as e:
-            print(f"YouTube upload failed (continuing): {e}")
+            yt_error = str(e)
+            print(f"YouTube upload failed: {e}")
     else:
         print("YouTube secrets missing, skipping YouTube Short upload.")
+
+    if not ig_posted and not yt_video_id:
+        raise RuntimeError(f"Both Instagram and YouTube failed. IG: {ig_error} | YT: {yt_error}")
 
     state["next"] = n + 1
     log_entry = {
         "n": n,
         "meta": item.get("meta", "backup"),
         "first_line": item["line_list"][0],
+        "ig_posted": ig_posted,
     }
+    if ig_error:
+        log_entry["ig_error"] = ig_error
     if yt_video_id:
         log_entry["yt_video_id"] = yt_video_id
         log_entry["yt_url"] = f"https://youtube.com/shorts/{yt_video_id}"
+    elif yt_error:
+        log_entry["yt_error"] = yt_error
+
     state.setdefault("log", []).append(log_entry)
     json.dump(state, open("posted.json", "w", encoding="utf-8"), ensure_ascii=False)
 
