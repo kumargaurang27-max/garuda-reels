@@ -636,4 +636,390 @@ def build_video(item, out):
     voice, starts, durs = make_voice(lines, tmp)
     OUTRO, XF = 1.8, 0.45
     speech_end = starts[-1] + durs[-1]
-    total =
+    total = speech_end + OUTRO
+
+    scene_group = [min(i // 2, len(scenes) - 1) for i in range(n)]
+
+    vig = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, v - 170) * 0.9))
+    warm = Image.radial_gradient("L").resize((SC, SC)).point(lambda v: int(max(0, 255 - v * 1.2) * 0.05))
+    dots = {r: soft_dot(r) for r in (3, 4, 6)}
+    rng = random.Random(5)
+    parts = [
+        (rng.uniform(0, SC), rng.uniform(0, SC), rng.uniform(35, 85), rng.choice([3, 4, 6]), rng.uniform(0, 6.28))
+        for _ in range(28)
+    ]
+    mark = handle_sprite(30)
+    ic_big, big_f = instagram_icon(200), latin_font(46)
+    base = Image.new("RGB", (W, H), (0, 0, 0))
+
+    def scene_frame(sg, tl, span):
+        raw_p = min(1.0, max(0.0, tl / max(0.5, span)))
+        prog = 0.5 - 0.5 * math.cos(math.pi * raw_p)
+        zoom_in = (sg % 2 == 0)
+        z = (1.02 + 0.12 * prog) if zoom_in else (1.14 - 0.12 * prog)
+        cs = SC / z
+        max_travel = max(0.0, (BIG - cs) * 0.4)
+        dir_x = 1.0 if (sg % 3 != 0) else -1.0
+        dx = (-max_travel + 2.0 * max_travel * prog) * dir_x
+        dy = 18.0 * math.sin(prog * math.pi + sg * 0.9)
+        l = min(max((BIG - cs) / 2.0 + dx, 0.0), BIG - cs)
+        t = min(max((BIG - cs) / 2.0 + dy, 0.0), BIG - cs)
+        return scenes[sg].resize((SC, SC), Image.BICUBIC, box=(l, t, l + cs, t + cs))
+
+    def frame(T):
+        T = min(max(0.0, T), total - 1e-3)
+        i = min(max(bisect.bisect_right(starts, T) - 1, 0), n - 1)
+        x = T - starts[i]
+        sg = scene_group[i]
+
+        g_start_idx = next(idx for idx, g in enumerate(scene_group) if g == sg)
+        g_end_idx = max(idx for idx, g in enumerate(scene_group) if g == sg)
+        g_start = starts[g_start_idx]
+        g_dur = (starts[g_end_idx] + durs[g_end_idx]) - g_start
+        img = scene_frame(sg, T - g_start, g_dur + XF)
+
+        if sg > 0 and (T - g_start) < XF:
+            prev_g = sg - 1
+            prev_start_idx = next(idx for idx, g in enumerate(scene_group) if g == prev_g)
+            prev_end_idx = max(idx for idx, g in enumerate(scene_group) if g == prev_g)
+            prev_start = starts[prev_start_idx]
+            prev_dur = (starts[prev_end_idx] + durs[prev_end_idx]) - prev_start
+            prev_img = scene_frame(prev_g, (g_start - prev_start) + (T - g_start), prev_dur + XF)
+            img = Image.blend(prev_img, img, max(0.0, min(1.0, (T - g_start) / XF)))
+
+        img.paste((255, 205, 120), (0, 0), warm)
+        img.paste((0, 0, 0), (0, 0), vig)
+
+        for px, py, sp, r, ph in parts:
+            xx = px + 24 * math.sin(T * 0.7 + ph)
+            yy = (py - sp * T) % (SC + 60) - 30
+            b = 0.5 + 0.45 * math.sin(T * 2.1 + ph)
+            col = (int(255 * b), int(222 * b), int(150 * b))
+            m = dots[r]
+            img.paste(col, (int(xx - m.width / 2), int(yy - m.height / 2)), m)
+
+        right_side = (T / max(1.0, total)) < 0.55
+        mx = SC - mark.width - 34 if right_side else 34
+        my = 28
+        img.paste(mark, (mx, my), mark)
+
+        o = max(0.0, (T - speech_end) / OUTRO)
+        if o > 0:
+            img = Image.blend(img, Image.new("RGB", (SC, SC), (10, 8, 8)), min(0.92, o * 0.92))
+            e = min(1.0, o * 1.5)
+            ic = ic_big.copy()
+            ic.putalpha(ic.getchannel("A").point(lambda v: int(v * e)))
+            img.paste(ic, ((SC - 200) // 2, SC // 2 - 150), ic)
+            d = ImageDraw.Draw(img)
+            tx = f"@{HANDLE}"
+            d.text(
+                ((SC - d.textlength(tx, font=big_f)) / 2, SC // 2 + 90),
+                tx,
+                font=big_f,
+                fill=(int(255 * e), int(255 * e), int(255 * e)),
+            )
+
+        canvas = base.copy()
+        canvas.paste(img, (0, TOP_H))
+        canvas.paste(title_img, (0, TITLE_CY - title_img.height // 2), title_img)
+        if o < 0.6:
+            c = cap_imgs[i]
+            e = 1 - (1 - min(1.0, x / 0.3)) ** 3
+            e *= 1 - o / 0.6
+            if e < 1:
+                c = c.copy()
+                c.putalpha(c.getchannel("A").point(lambda v: int(v * e)))
+            canvas.paste(c, (0, CAPTION_CY - c.height // 2 + int(18 * (1 - e))), c)
+        return np.ascontiguousarray(canvas, dtype=np.uint8)
+
+    video = VideoClip(frame, duration=total)
+
+    songs = list(Path("music").glob("*.mp3"))
+    music_path = str(random.choice(songs)) if songs else f"{tmp}/music.wav"
+    if not songs:
+        make_music(music_path, total + 1)
+    music_vol = 0.18 if songs else 0.14
+    m = AudioFileClip(music_path).volumex(music_vol)
+    m = m.subclip(0, min(m.duration, total)).audio_fadeout(1.5)
+    audio = CompositeAudioClip(voice + [m]).set_duration(total)
+    video.set_audio(audio).write_videofile(
+        out,
+        fps=FPS,
+        codec="libx264",
+        audio_codec="aac",
+        audio_fps=44100,
+        audio_bitrate="128k",
+        preset="medium",
+        ffmpeg_params=[
+            "-pix_fmt", "yuv420p", "-crf", "24",
+            "-maxrate", "4M", "-bufsize", "8M", "-movflags", "+faststart",
+        ],
+        logger=None,
+    )
+    print(f"reel length: {total:.0f}s, size: {os.path.getsize(out) / 1e6:.1f} MB")
+
+
+# ----------------------------------------------------------- Instagram posting
+def post_instagram(path, caption):
+    ig, token = os.environ["IG_USER_ID"], os.environ["IG_TOKEN"]
+    r = requests.post(
+        f"{GRAPH}/{ig}/media",
+        data={"media_type": "REELS", "upload_type": "resumable", "caption": caption, "access_token": token},
+    )
+    if not r.ok:
+        raise SystemExit(f"Container error: {r.text}")
+    cid, uri = r.json()["id"], r.json()["uri"]
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        up = requests.post(
+            uri,
+            headers={"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(size)},
+            data=f,
+        )
+    print("upload:", up.status_code, up.text)
+    if not up.ok:
+        raise SystemExit("Video upload failed")
+    for _ in range(40):
+        s = requests.get(f"{GRAPH}/{cid}", params={"fields": "status_code", "access_token": token}).json()
+        print("status:", s)
+        if s.get("status_code") == "FINISHED":
+            break
+        if s.get("status_code") == "ERROR":
+            raise SystemExit(f"Processing failed: {s}")
+        time.sleep(15)
+    r = requests.post(f"{GRAPH}/{ig}/media_publish", data={"creation_id": cid, "access_token": token})
+    if not r.ok:
+        raise SystemExit(f"Publish error: {r.text}")
+    print("Published:", r.json())
+
+
+# ------------------------------------------------------- YouTube Shorts posting
+def _get_youtube_access_token() -> str:
+    resp = requests.post(
+        "https://oauth2.googleapis.com/token",
+        data={
+            "client_id": os.environ["YT_CLIENT_ID"],
+            "client_secret": os.environ["YT_CLIENT_SECRET"],
+            "refresh_token": os.environ["YT_REFRESH_TOKEN"],
+            "grant_type": "refresh_token",
+        },
+        timeout=30,
+    )
+    resp.raise_for_status()
+    return resp.json()["access_token"]
+
+
+def post_youtube_short(video_path: str, title: str, description: str, tags: list[str] | None = None) -> str:
+    access_token = _get_youtube_access_token()
+
+    clean_title = re.sub(r"[।|]+", "", title or "गरुड़ पुराण कथा").strip()[:88]
+    if "#shorts" not in clean_title.lower():
+        clean_title = f"{clean_title} #Shorts"[:100]
+
+    clean_desc = f"{(description or '').strip()}\n\n#GarudPuran #HindiKatha #Shorts".strip()[:4900]
+    file_size = os.path.getsize(video_path)
+
+    init_resp = requests.post(
+        "https://www.googleapis.com/upload/youtube/v3/videos",
+        params={"uploadType": "resumable", "part": "snippet,status"},
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": "video/mp4",
+            "X-Upload-Content-Length": str(file_size),
+        },
+        json={
+            "snippet": {
+                "title": clean_title,
+                "description": clean_desc,
+                "tags": tags or ["Garud Puran", "Hindi Katha", "Sanatan Dharma", "Shorts"],
+                "categoryId": "22",
+                "defaultLanguage": "hi",
+                "defaultAudioLanguage": "hi",
+            },
+            "status": {
+                "privacyStatus": "public",
+                "selfDeclaredMadeForKids": False,
+            },
+        },
+        timeout=30,
+    )
+    init_resp.raise_for_status()
+    upload_url = init_resp.headers["Location"]
+
+    with open(video_path, "rb") as video_file:
+        upload_resp = requests.put(
+            upload_url,
+            headers={
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "video/mp4",
+            },
+            data=video_file,
+            timeout=180,
+        )
+    upload_resp.raise_for_status()
+
+    video_id = upload_resp.json()["id"]
+    print(f"YouTube Short uploaded: https://youtube.com/shorts/{video_id}")
+    return video_id
+
+
+# ---------------------------------------------------------------------------
+THEMES = [
+    ("दान", "सच्चे मन से किया गया दान कभी व्यर्थ नहीं जाता"),
+    ("कर्म", "जैसा कर्म वैसा फल, कर्म ही अंत में साथ जाते हैं"),
+    ("सत्य", "सत्य बोलने वाले का मन और जीवन दोनों हल्के रहते हैं"),
+    ("क्षमा", "क्षमा करने वाला सबसे बड़ा होता है"),
+    ("माता-पिता की सेवा", "माता-पिता की सेवा सबसे बड़ा धर्म है"),
+    ("अहंकार का अंत", "अहंकार इंसान को गिराता है, विनम्रता उठाती है"),
+    ("समय का महत्व", "बीता समय लौटकर नहीं आता, अच्छे काम आज ही करें"),
+    ("लोभ का परिणाम", "लालच इंसान से उसका सुख छीन लेता है"),
+    ("परोपकार", "दूसरों की भलाई ही सबसे बड़ा पुण्य है"),
+    ("गुरु का सम्मान", "गुरु और बड़ों का सम्मान जीवन को राह दिखाता है"),
+    ("मित्रता और विश्वास", "सच्चा मित्र और विश्वास जीवन की पूँजी हैं"),
+    ("संतोष", "संतोष से बड़ा कोई धन नहीं"),
+    ("जीवों पर दया", "हर जीव पर दया करना धर्म है"),
+    ("अतिथि सत्कार", "अतिथि का सत्कार करने वाले के घर में सुख बसता है"),
+    ("मीठी वाणी", "मीठी वाणी से बड़ा कोई आभूषण नहीं"),
+]
+CHARACTERS = [
+    "गरीब किसान", "धनी सेठ", "युवा विद्यार्थी", "बूढ़ी दादी", "एक राजा",
+    "साधु", "लकड़हारा", "कुम्हार", "मछुआरा", "ग्वाला", "वैद्य", "शिल्पकार",
+    "सैनिक", "पुजारी", "नाविक", "बुनकर", "किसान की बेटी", "व्यापारी",
+    "मंत्री", "चरवाहा", "सुनार", "ब्राह्मण", "माली", "लोहार", "एक बच्चा",
+]
+SETTINGS = [
+    "गाँव", "नगर", "जंगल के किनारे", "नदी के तट", "पर्वत की तलहटी",
+    "मंदिर के पास", "राजदरबार", "बाज़ार", "तीर्थ मार्ग", "खेत", "आश्रम", "समुद्र किनारा",
+]
+BANNED = ["नरक", "यमदूत", "खून", "यातना", "मांस", "शराब"]
+YEAR = 365
+
+
+def premise(n):
+    pairs = [(t, c) for t in range(len(THEMES)) for c in range(len(CHARACTERS))]
+    random.Random(2026).shuffle(pairs)
+    t, c = pairs[n % YEAR]
+    return THEMES[t], CHARACTERS[c], SETTINGS[n % len(SETTINGS)]
+
+
+def generate_story(n, key):
+    (theme, moral), who, where = premise(n)
+    model = gemini_model("text")
+    prompt = f"""Write a short original Hindi moral story for an Instagram reel (35-45 seconds when spoken),
+told like a warm village storyteller (katha). It will be shown as a cartoon video.
+Theme: {theme}. Moral: {moral}.
+Main character: {who}. Setting: {where}.
+Rules:
+- Natural spoken Hindi in Devanagari only. No English words in the story lines.
+- 7 or 8 lines. Each line is ONE short sentence (under 65 characters).
+- Line 1 is a curiosity hook or a direct question to the viewer. Then a simple story: character, problem, turning point, result.
+- The last 2 lines: the lesson, mentioning "गरुड़ पुराण की सीख", then a short question for viewers to answer in comments.
+- Give the characters simple Indian names. Gentle and positive. NO hell, punishment, violence, death scenes, or graphic content.
+- Do not claim to quote the Garuda Purana. It is an original story inspired by its teachings.
+- "title": a catchy Hindi title of 2-3 words about the lesson. "title_highlight": the 1 word of the title to show in gold.
+- "highlights": for EVERY line, a list of 1 important word copied exactly from that line (shown in gold).
+- "character": ONE English sentence describing how the main characters look (age, clothes colours, hair) so every picture matches.
+- "scenes": for EVERY line, ONE English sentence describing the picture for that line (who, where, what they do, mood). No text in the picture.
+- Also write an Instagram caption in Hindi (2-3 short lines) and 7 hashtags mixing Hindi and English, including #गरुड़पुराण and #garudapuran.
+Return ONLY JSON: {{"title": "...", "title_highlight": "...", "character": "...", "line_list": ["..."], "highlights": [["..."]], "scenes": ["..."], "caption": "..."}}"""
+    url = f"{GEMINI_BASE}/models/{model}:generateContent"
+    last = None
+    for _ in range(3):
+        try:
+            r = requests.post(
+                url,
+                headers={"x-goog-api-key": key},
+                timeout=90,
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 1.0, "responseMimeType": "application/json"},
+                },
+            )
+            r.raise_for_status()
+            text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            data = json.loads(text.strip().strip("`").replace("json\n", "", 1))
+            lines = [str(x).strip() for x in data["line_list"]]
+            ok = (
+                6 <= len(lines) <= 10
+                and all(0 < len(x) <= 120 for x in lines)
+                and all(any("\u0900" <= ch <= "\u097f" for ch in x) for x in lines)
+                and not any(b in " ".join(lines) for b in BANNED)
+            )
+            if not ok:
+                raise ValueError("story failed checks")
+            hl = data.get("highlights")
+            scenes = data.get("scenes")
+            return {
+                "title": str(data.get("title") or "गरुड़ पुराण कथा").strip(),
+                "title_highlight": str(data.get("title_highlight") or "").strip(),
+                "character": str(data.get("character") or "").strip(),
+                "line_list": lines,
+                "highlights": hl if isinstance(hl, list) and len(hl) == len(lines) else None,
+                "scenes": (
+                    [str(s) for s in scenes]
+                    if isinstance(scenes, list) and len(scenes) == len(lines)
+                    else None
+                ),
+                "caption": str(data["caption"]).strip(),
+                "meta": f"{theme} | {who} | {where}",
+            }
+        except Exception as e:
+            last = e
+            time.sleep(3)
+    raise RuntimeError(f"Gemini story failed: {last}")
+
+
+def get_story(n):
+    key = os.getenv("GEMINI_API_KEY")
+    if key:
+        try:
+            return generate_story(n, key)
+        except Exception as e:
+            print("Gemini failed, using backup story:", e)
+    scripts = json.load(open("scripts.json", encoding="utf-8"))
+    return scripts[n % len(scripts)]
+
+
+def main():
+    state = json.load(open("posted.json", encoding="utf-8"))
+    n = state["next"]
+    item = get_story(n)
+    print("Story", n, "|", item.get("meta", "backup story"))
+    out = "reel.mp4"
+    build_video(item, out)
+    print("Video ready:", out)
+    if DRY_RUN:
+        print("DRY_RUN=1, skipping posting.")
+        return
+
+    post_instagram(out, item["caption"])
+
+    yt_video_id = None
+    if all(os.getenv(k) for k in ("YT_CLIENT_ID", "YT_CLIENT_SECRET", "YT_REFRESH_TOKEN")):
+        try:
+            yt_video_id = post_youtube_short(
+                video_path=out,
+                title=item.get("title", "गरुड़ पुराण कथा"),
+                description=item.get("caption", ""),
+            )
+        except Exception as e:
+            print(f"YouTube upload failed (continuing): {e}")
+    else:
+        print("YouTube secrets missing, skipping YouTube Short upload.")
+
+    state["next"] = n + 1
+    log_entry = {
+        "n": n,
+        "meta": item.get("meta", "backup"),
+        "first_line": item["line_list"][0],
+    }
+    if yt_video_id:
+        log_entry["yt_video_id"] = yt_video_id
+        log_entry["yt_url"] = f"https://youtube.com/shorts/{yt_video_id}"
+    state.setdefault("log", []).append(log_entry)
+    json.dump(state, open("posted.json", "w", encoding="utf-8"), ensure_ascii=False)
+
+
+if __name__ == "__main__":
+    main()
