@@ -45,7 +45,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
           HANDLE: garud_puran_vani
           VOICE: hi-IN-MadhurNeural
-          IMAGE_PROVIDER: procedural
+          IMAGE_PROVIDER: auto
 
       - uses: actions/upload-artifact@v4
         if: always()
