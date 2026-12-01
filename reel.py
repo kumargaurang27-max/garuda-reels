@@ -45,9 +45,10 @@ DRY_RUN = os.getenv("DRY_RUN") == "1"
 GRAPH = "https://graph.facebook.com/v21.0"
 
 STYLE = (
-    "2D illustrated story scene in warm earthy tones, thin black outlines, small expressive eyes, "
-    "soft golden light beam, Indian village or temple or courtyard setting, clear visual storytelling, "
-    "no text, no watermark, square composition"
+    "flat 2D Indian storybook cartoon illustration, warm earthy colors, clean thin black outlines, "
+    "simple friendly faces, natural anatomically accurate hands, soft golden sunlight, "
+    "Indian village or temple or courtyard background, consistent art style across scenes, "
+    "no anime, no realistic photo, no 3D render, no text, no watermark, square composition"
 )
 
 # -------------------------------------------------- Gemini model auto-picker
@@ -391,7 +392,7 @@ def gen_image_pollinations(prompt, path, seed):
 
 def fetch_scene(prompt, path, seed):
     order = {
-        "auto": ["gemini", "pollinations"],
+        "auto": ["gemini"],
         "gemini": ["gemini"],
         "pollinations": ["pollinations"],
         "procedural": [],
