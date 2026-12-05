@@ -2,13 +2,19 @@ name: Daily Reel
 
 on:
   schedule:
-    - cron: "30 2 * * *"   # 8:00 AM IST
+    - cron: "17 2 * * *"    # 7:47 AM IST
+    - cron: "47 4 * * *"    # 10:17 AM IST (backup; skipped if today's reel is already posted)
   workflow_dispatch:
     inputs:
       dry_run:
         description: "Sirf video banao, post mat karo"
         type: boolean
         default: true
+      mode:
+        description: "Story type"
+        type: choice
+        options: [mythic, katha, mix]
+        default: mythic
 
 permissions:
   contents: write
@@ -43,9 +49,11 @@ jobs:
           YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
           SARVAM_SPEAKER: shubh
           DRY_RUN: ${{ inputs.dry_run && '1' || '0' }}
+          STORY_MODE: ${{ inputs.mode || 'mythic' }}
+          IMAGE_PROVIDER: procedural
+          SUBTITLES: "1"
           HANDLE: garud_puran_vani
           VOICE: hi-IN-MadhurNeural
-          IMAGE_PROVIDER: auto
 
       - uses: actions/upload-artifact@v4
         if: always()
