@@ -9,9 +9,11 @@ import math
 import os
 import random
 import re
+import subprocess
 import tempfile
 import time
 import wave
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -23,6 +25,10 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 
 from scenes import make_scene as draw_scene
 from scenes import story_profile
+from mythic import BH as MBH
+from mythic import BW as MBW
+from mythic import KINDS as MYTH_KINDS
+from mythic import make_myth_scene, radial
 
 # ----------------------------------------------------------------- settings
 W, H, FPS = 1080, 1920, 30
@@ -42,6 +48,8 @@ SARVAM_MODEL = os.getenv("SARVAM_MODEL", "bulbul:v3")
 GEMINI_VOICE = os.getenv("GEMINI_VOICE", "Charon")
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 DRY_RUN = os.getenv("DRY_RUN") == "1"
+STORY_MODE = os.getenv("STORY_MODE", "mythic")      # mythic (Garuda Purana yatra) | katha (moral stories) | mix
+NARRATION = "katha"                                   # switched to "mythic" while a mythic reel is built
 GRAPH = "https://graph.facebook.com/v21.0"
 
 STYLE = (
@@ -53,6 +61,7 @@ STYLE = (
 
 # -------------------------------------------------- Gemini model auto-picker
 _models = {}
+_cands = {}
 
 
 def gemini_model(kind):
@@ -102,6 +111,7 @@ def gemini_model(kind):
     if not c:
         raise RuntimeError(f"no Gemini {kind} model available for this API key")
     c.sort(key=lambda n: (ver(n), "preview" not in n), reverse=True)
+    _cands[kind] = c
     _models[kind] = c[0]
     print(f"using Gemini {kind} model: {c[0]}")
     return c[0]
@@ -355,33 +365,49 @@ def procedural_scene(i, n, seed, line_text=""):
 
 
 # ------------------------------------------------------------ AI scene images
-def gen_image_gemini(prompt, path):
+def gen_image_gemini(prompt, path, aspect=None):
     key = os.getenv("GEMINI_API_KEY")
     if not key:
         return False
-    model = gemini_model("image")
-    r = requests.post(
-        f"{GEMINI_BASE}/models/{model}:generateContent",
-        headers={"x-goog-api-key": key},
-        timeout=120,
-        json={
-            "contents": [{"parts": [{"text": prompt}]}],
-            "generationConfig": {"responseModalities": ["TEXT", "IMAGE"]},
-        },
-    )
-    r.raise_for_status()
-    for p in r.json()["candidates"][0]["content"]["parts"]:
-        dat = p.get("inlineData") or p.get("inline_data")
-        if dat:
-            Path(path).write_bytes(base64.b64decode(dat["data"]))
-            return True
+    first = gemini_model("image")
+    models = (_cands.get("image") or [first])[:3]
+    for model in models:
+        cfg = {"responseModalities": ["TEXT", "IMAGE"]}
+        if aspect:
+            cfg["imageConfig"] = {"aspectRatio": aspect}
+        for attempt in range(2):
+            r = requests.post(
+                f"{GEMINI_BASE}/models/{model}:generateContent",
+                headers={"x-goog-api-key": key},
+                timeout=120,
+                json={"contents": [{"parts": [{"text": prompt}]}], "generationConfig": cfg},
+            )
+            if r.status_code == 400 and "imageConfig" in cfg:
+                cfg.pop("imageConfig")                      # this model does not accept aspect ratio
+                continue
+            if r.status_code == 429:
+                print(f"  gemini image {model}: rate/quota limit -> {r.text[:160]}")
+                if "limit: 0" in r.text or attempt == 1:
+                    break                                   # no free quota for this model, try the next
+                time.sleep(20)
+                continue
+            if not r.ok:
+                print(f"  gemini image {model}: HTTP {r.status_code} {r.text[:200]}")
+                break
+            for p in r.json().get("candidates", [{}])[0].get("content", {}).get("parts", []):
+                dat = p.get("inlineData") or p.get("inline_data")
+                if dat:
+                    Path(path).write_bytes(base64.b64decode(dat["data"]))
+                    return True
+            print(f"  gemini image {model}: no image in reply")
+            break
     return False
 
 
-def gen_image_pollinations(prompt, path, seed):
+def gen_image_pollinations(prompt, path, seed, w=1024, h=1024):
     r = requests.get(
         f"https://image.pollinations.ai/prompt/{quote(prompt)}",
-        params={"width": 1024, "height": 1024, "nologo": "true", "seed": seed},
+        params={"width": w, "height": h, "nologo": "true", "seed": seed, "model": "flux"},
         timeout=120,
     )
     if r.ok and r.headers.get("content-type", "").startswith("image"):
@@ -450,6 +476,14 @@ async def tts(text, path, rate, pitch):
 
 
 def prosody(i, n):
+    if NARRATION == "mythic":                       # slower, deeper narrator
+        if i == 0:
+            return "-8%", "-3Hz", 0.40
+        if i == n - 1:
+            return "-10%", "-2Hz", 0.50
+        if i >= n - 3:
+            return "-13%", "-4Hz", 0.45
+        return "-12%", "-5Hz", 0.35
     if i == 0:
         return "-7%", "-1Hz", 0.35
     if i == n - 1:
@@ -503,7 +537,7 @@ def tts_gemini(text, path, i, n):
 def tts_sarvam(text, path, i, n):
     """Sarvam Bulbul: Hindi-first, expressive voice (free signup credits, then paid)."""
     key = os.environ["SARVAM_API_KEY"]
-    pace = 1.0 if i == 0 else (0.9 if i >= n - 2 else 0.95)
+    pace = (0.9 if i < n - 2 else 0.85) if NARRATION == "mythic" else (1.0 if i == 0 else (0.9 if i >= n - 2 else 0.95))
     base = {"text": text, "model": SARVAM_MODEL, "speaker": SARVAM_SPEAKER, "pace": pace}
     last = None
     for field in ("target_language_code", "language_code"):      # docs show both names
@@ -760,6 +794,380 @@ def build_video(item, out):
     print(f"reel length: {total:.0f}s, size: {os.path.getsize(out) / 1e6:.1f} MB")
 
 
+# ======================================================================= MYTHIC MODE
+# Garuda Purana "after-life journey" reels: full-screen 9:16 dark illustrations (AI images if
+# available, otherwise drawn in code by mythic.py) + fog, embers, glow, camera moves.
+MYTH_FPS = int(os.getenv("MYTH_FPS", "24"))
+SUBTITLES = os.getenv("SUBTITLES", "1") != "0"
+OUT_W, OUT_H = 1080, 1920
+MYTH_STYLE = (
+    "dark atmospheric 2D digital illustration, flat shapes with soft gradients and paper texture, "
+    "Indian mythological Garuda Purana theme, warm orange and amber with deep blue-violet palette, "
+    "cinematic vertical 9:16 composition, huge dark silhouettes of Yamdoot with spiky flame-like hair and "
+    "glowing red eyes, a small pale-yellow soul figure in a dhoti, dramatic lighting and mist, "
+    "no text, no watermark, no gore, no blood, not a realistic photo"
+)
+_AI_FAILS = {"n": 0}
+
+
+def make_music_dark(path, dur, sr=22050):
+    """Original ominous ambience: low drone, rumble, slow gong, soft heartbeat (no copyright)."""
+    t = np.arange(int(dur * sr)) / sr
+    sig = np.zeros_like(t)
+    for f, a in [(55.0, 1.0), (82.41, 0.7), (110.0, 0.45), (164.8, 0.22)]:
+        for h, ha in [(1, 1), (2, 0.4), (3, 0.2)]:
+            lfo = 0.7 + 0.3 * np.sin(2 * np.pi * (0.07 + 0.02 * h) * t + h)
+            sig += a * ha * lfo * np.sin(2 * np.pi * f * h * t)
+    rng = np.random.default_rng(11)
+    nz = rng.standard_normal(len(t))
+    cs = np.cumsum(nz)
+    k = 300
+    low = np.zeros_like(nz)
+    low[k:] = (cs[k:] - cs[:-k]) / k
+    sig += 5.5 * low / (np.max(np.abs(low)) + 1e-9)
+    for st in np.arange(2.0, dur - 2, 9.5):
+        f = float(rng.choice([98.0, 130.8, 146.8]))
+        i = int(st * sr)
+        m = min(len(t) - i, int(6 * sr))
+        tt = np.arange(m) / sr
+        g = sum(np.sin(2 * np.pi * f * pr * tt) * (0.6 ** j) for j, pr in enumerate((1.0, 2.76, 5.4, 8.9)))
+        sig[i : i + m] += 3.2 * np.exp(-tt * 0.8) * g
+    for st in np.arange(0.5, dur - 1, 1.5):
+        for off, amp in ((0.0, 1.0), (0.3, 0.6)):
+            i = int((st + off) * sr)
+            m = min(len(t) - i, int(0.35 * sr))
+            if m <= 0:
+                continue
+            tt = np.arange(m) / sr
+            sig[i : i + m] += 2.2 * amp * np.exp(-tt * 14) * np.sin(2 * np.pi * 52 * tt)
+    sig /= np.max(np.abs(sig))
+    sig *= np.minimum(1, t / 2.0) * np.minimum(1, (dur - t) / 2.0)
+    pcm = (np.repeat(sig[:, None], 2, axis=1) * 0.9 * 32767).astype("<i2")
+    with wave.open(path, "wb") as w:
+        w.setnchannels(2)
+        w.setsampwidth(2)
+        w.setframerate(sr)
+        w.writeframes(pcm.tobytes())
+
+
+def master_audio(path):
+    """Normalise loudness to about -14 LUFS (Instagram/YouTube standard) so the voice is not too quiet."""
+    tmp_out = path + ".norm.mp4"
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-i", path, "-af", "loudnorm=I=-14:TP=-1.5:LRA=7",
+             "-c:v", "copy", "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-movflags", "+faststart", tmp_out],
+            check=True,
+            timeout=300,
+        )
+        os.replace(tmp_out, path)
+        print("audio mastered to about -14 LUFS")
+    except Exception as e:
+        print("loudnorm skipped:", str(e)[:120])
+        if os.path.exists(tmp_out):
+            os.remove(tmp_out)
+
+
+KIND_RULES = [
+    ("river", r"वैतरणी|नदी|नाव"),
+    ("court", r"चित्रगुप्त|हिसाब|लेखा|बही|न्याय|धर्मराज|यमराज|कटघरे"),
+    ("gate", r"द्वार|यमलोक|नगरी|महल|दरवाज़"),
+    ("forest", r"जंगल|अँधेरा|अंधेरा|अंधकार|सन्नाटा"),
+    ("ghat", r"पिंडदान|पिंड|श्राद्ध|तर्पण|घाट|पितर"),
+    ("tulsi", r"तुलसी|गंगाजल|दीपक|दीया"),
+    ("home", r"अंतिम समय|मृत्यु-शैया|बिस्तर|परिवार|घर में|साँसें|सांसें"),
+    ("arrive", r"यमदूत|लेने आ|दूत"),
+    ("march", r"यात्रा|रास्ता|राह|चलना|आग|तप"),
+    ("light", r"विष्णु|वैकुंठ|मोक्ष|प्रकाश|उजाला|सहारा"),
+    ("heaven", r"स्वर्ग|पुण्य लोक|शांति मिलती"),
+    ("banyan", r"बरगद|पेड़|पौधा|वृक्ष"),
+]
+
+
+def infer_kind(text, i, n, last):
+    for kind, pat in KIND_RULES:
+        if re.search(pat, text):
+            return kind
+    if i == 0:
+        return "home"
+    if i >= n - 2:
+        return "earth" if i == n - 2 else "heaven"
+    return last if last in MYTH_KINDS else "march"
+
+
+def myth_kinds(item):
+    lines = item["line_list"]
+    n = len(lines)
+    ks = item.get("scenes")
+    out = [None] * n
+    if isinstance(ks, list) and len(ks) == n:
+        out = [str(k).strip().lower() if str(k).strip().lower() in MYTH_KINDS else None for k in ks]
+    last = "home"
+    for i in range(n):
+        if out[i] is None:
+            out[i] = infer_kind(lines[i], i, n, last)
+        last = out[i]
+    return out
+
+
+def fetch_myth_image(prompt, path, seed):
+    """AI picture in portrait 9:16. Gives up on AI after 2 failures so a broken key does not slow the run."""
+    if IMAGE_PROVIDER == "procedural" or _AI_FAILS["n"] >= 2:
+        return None
+    order = {"auto": ["gemini", "pollinations"], "gemini": ["gemini"], "pollinations": ["pollinations"]}.get(
+        IMAGE_PROVIDER, ["gemini"]
+    )
+    for prov in order:
+        try:
+            ok = (
+                gen_image_gemini(prompt, path, aspect="9:16")
+                if prov == "gemini"
+                else gen_image_pollinations(prompt, path, seed, 768, 1344)
+            )
+            if ok:
+                _AI_FAILS["n"] = 0
+                return Image.open(path).convert("RGB")
+        except Exception as e:
+            print(f"  {prov} image failed:", str(e)[:300])
+    _AI_FAILS["n"] += 1
+    return None
+
+
+def prepare_myth_scenes(item, tmp):
+    lines = item["line_list"]
+    kinds = myth_kinds(item)
+    groups = []
+    for i, k in enumerate(kinds):
+        if groups and groups[-1]["kind"] == k and len(groups[-1]["lines"]) < 2:
+            groups[-1]["lines"].append(i)
+        else:
+            groups.append({"kind": k, "lines": [i]})
+    seed = int(time.time()) % 1000
+    prompts = item.get("image_prompts") if len(item.get("image_prompts") or []) == len(lines) else None
+    scenes = []
+    for g, grp in enumerate(groups):
+        text = " ".join(lines[i] for i in grp["lines"])
+        sc = make_myth_scene(grp["kind"], seed + g, text)
+        what = prompts[grp["lines"][0]] if prompts else f"scene about: {text}"
+        img = fetch_myth_image(f"{what}. Style: {MYTH_STYLE}", f"{tmp}/mscene{g}.png", seed + g)
+        if img is not None:
+            sc["bg"] = ImageOps.fit(img, (MBW, MBH), Image.LANCZOS)
+            sc["sprites"], sc["rope"], sc["glows"] = [], None, []
+        print(f"scene {g + 1}/{len(groups)} [{grp['kind']}]:", "AI image" if img is not None else "drawn scene")
+        for sp in sc["sprites"]:
+            if sp["alpha"] < 1:
+                a = sp["img"].getchannel("A").point(lambda v, al=sp["alpha"]: int(v * al))
+                im = sp["img"].copy()
+                im.putalpha(a)
+                sp["img"] = im
+        sc["glow_sprites"] = [
+            (x, y, int(r), color, radial(int(2 * r), color, peak, 2.2).getchannel("A"))
+            for (x, y, r, color, peak) in sc["glows"]
+        ]
+        scenes.append(sc)
+    group_of = [0] * len(lines)
+    for g, grp in enumerate(groups):
+        for i in grp["lines"]:
+            group_of[i] = g
+    return scenes, group_of
+
+
+def _tile_noise(w, h, seed, scale):
+    """Horizontally seamless soft noise (L image) used for scrolling fog."""
+    rng = np.random.default_rng(seed)
+    cols, rows = max(2, w // scale), max(2, h // scale)
+    small = rng.random((rows, cols))
+    wrapped = np.pad(small, ((0, 0), (3, 3)), mode="wrap")
+    im = Image.fromarray((wrapped * 255).astype("uint8")).resize(((cols + 6) * scale, rows * scale), Image.BICUBIC)
+    im = im.crop((3 * scale, 0, 3 * scale + cols * scale, rows * scale)).resize((w, h), Image.BICUBIC)
+    arr = np.asarray(im, float)
+    arr = (arr - arr.min()) / (arr.max() - arr.min() + 1e-6)
+    return Image.fromarray((arr ** 1.6 * 255).astype("uint8"))
+
+
+def build_mythic_video(item, out):
+    global NARRATION
+    NARRATION = "mythic"
+    tmp = tempfile.mkdtemp()
+    lines = item["line_list"]
+    n = len(lines)
+    hls = item.get("highlights")
+    if not (isinstance(hls, list) and len(hls) == n):
+        hls = [auto_highlights(l) for l in lines]
+    else:
+        hls = [h[:1] for h in hls]
+    title = re.sub(r"[।|]+", "", item.get("title", "गरुड़ पुराण")).strip()
+    t_hl = item.get("title_highlight") or title.split()[-1]
+    title_img = text_sprite(title, [t_hl], 72, 2, line_gap=1.3, maxw=W - 140)
+    cap_imgs = [text_sprite(l, hls[i], 56, 3, line_gap=1.28, maxw=W - 120) for i, l in enumerate(lines)]
+
+    scenes, group_of = prepare_myth_scenes(item, tmp)
+    voice, starts, durs = make_voice(lines, tmp)
+    OUTRO, XF = 1.8, 0.5
+    speech_end = starts[-1] + durs[-1]
+    total = speech_end + OUTRO
+
+    g_first = {g: min(i for i in range(n) if group_of[i] == g) for g in range(len(scenes))}
+    g_last = {g: max(i for i in range(n) if group_of[i] == g) for g in range(len(scenes))}
+
+    yy, xx = np.mgrid[0:OUT_H, 0:OUT_W]
+    rr = np.sqrt(((xx - OUT_W / 2) / (OUT_W / 2)) ** 2 + ((yy - OUT_H / 2) / (OUT_H / 2)) ** 2)
+    vig = Image.fromarray((np.clip((rr - 0.66) / 0.75, 0, 1) ** 1.5 * 150).astype("uint8"))
+    sub_grad = Image.fromarray(
+        (np.clip((yy[:, :1] - 1330) / 480.0, 0, 1) ** 1.3 * 150 * np.ones((1, OUT_W))).astype("uint8")
+    )
+    fog_a = _tile_noise(OUT_W, 760, 3, 90)
+    fog_b = _tile_noise(OUT_W, 760, 8, 60)
+    fog_a2, fog_b2 = Image.new("L", (OUT_W * 2, 760)), Image.new("L", (OUT_W * 2, 760))
+    for im2, im1 in ((fog_a2, fog_a), (fog_b2, fog_b)):
+        im2.paste(im1, (0, 0))
+        im2.paste(im1, (OUT_W, 0))
+    ray = Image.new("L", (OUT_W, OUT_H), 0)
+    rd = ImageDraw.Draw(ray)
+    for k in range(6):
+        x0 = 120 + k * 190
+        rd.polygon([(x0, 0), (x0 + 70, 0), (x0 + 520, OUT_H), (x0 + 250, OUT_H)], fill=60)
+    ray = ray.filter(ImageFilter.GaussianBlur(30))
+    dots = {r: soft_dot(r) for r in (3, 4, 6)}
+    rng = random.Random(9)
+    parts = [
+        (rng.uniform(0, OUT_W), rng.uniform(0, OUT_H), rng.uniform(90, 210), rng.choice([3, 4, 6]), rng.uniform(0, 6.28))
+        for _ in range(52)
+    ]
+    mark = handle_sprite(30)
+    wmark = handle_sprite(26)
+    wmark.putalpha(wmark.getchannel("A").point(lambda v: int(v * 0.32)))
+    ic_big, big_f = instagram_icon(200), latin_font(46)
+
+    def ease(x):
+        x = min(1.0, max(0.0, x))
+        return 0.5 - 0.5 * math.cos(math.pi * x)
+
+    def render_scene(g, T):
+        sc = scenes[g]
+        tl = T - starts[g_first[g]]
+        span = (starts[g_last[g]] + durs[g_last[g]]) - starts[g_first[g]] + XF
+        prog = ease(tl / max(0.5, span))
+        zin = g % 2 == 0
+        z = 1.0 + 0.2 * prog if zin else 1.2 - 0.2 * prog
+        cw = MBW / z
+        ch = MBH / z
+        sgn = 1.0 if g % 3 else -1.0
+        l = (MBW - cw) * (0.5 + 0.6 * (prog - 0.5) * sgn)
+        t = (MBH - ch) * (0.5 + 0.35 * (0.5 - prog))
+        canvas = sc["bg"].copy()
+        for (gx, gy, gr, col, mask) in sc["glow_sprites"]:
+            pulse = 0.82 + 0.18 * math.sin(T * 3.1 + gx) + 0.05 * math.sin(T * 11 + gy)
+            canvas.paste(col, (int(gx - gr), int(gy - gr)), mask.point(lambda v, p=pulse: int(v * p)))
+        pos = {}
+        for sp in sc["sprites"]:
+            im = sp["img"]
+            bob = sp["bob"] * (1.0 if sp["name"] == "soul" else 1.8) * math.sin(T * (2.6 if sp["name"] == "soul" else 1.25) + sp["ph"])
+            if sp["sway"] and im.width < 500:
+                im = im.rotate(sp["sway"] * math.sin(T * 1.1 + sp["ph"]), resample=Image.BICUBIC, center=(im.width / 2, im.height))
+            x0, y0 = int(sp["x"] - im.width / 2), int(sp["y"] - im.height + bob)
+            pos[sp["name"]] = (x0, y0)
+            canvas.paste(im, (x0, y0), im)
+        if sc["rope"]:
+            a, b = sc["rope"]
+            sa = next(s for s in sc["sprites"] if s["name"] == a)
+            sb = next(s for s in sc["sprites"] if s["name"] == b)
+            x1, y1 = pos[a][0] + sa["hand"][0], pos[a][1] + sa["hand"][1]
+            x2, y2 = pos[b][0] + sb["neck"][0], pos[b][1] + sb["neck"][1]
+            pts = []
+            for k in range(0, 21):
+                u = k / 20
+                pts.append((x1 + (x2 - x1) * u, y1 + (y2 - y1) * u + 46 * math.sin(math.pi * u) + 6 * math.sin(T * 2 + u * 5)))
+            dr = ImageDraw.Draw(canvas)
+            dr.line(pts, fill=(60, 40, 22), width=11, joint="curve")
+            dr.line(pts, fill=(178, 132, 70), width=6, joint="curve")
+        return canvas.resize((OUT_W, OUT_H), Image.BILINEAR, box=(l, t, l + cw, t + ch))
+
+    def frame(T):
+        T = min(max(0.0, T), total - 1e-3)
+        i = min(max(bisect.bisect_right(starts, T) - 1, 0), n - 1)
+        x = T - starts[i]
+        g = group_of[i]
+        img = render_scene(g, T)
+        gs = T - starts[g_first[g]]
+        if g > 0 and gs < XF:
+            img = Image.blend(render_scene(g - 1, T), img, ease(gs / XF))
+        fx = scenes[g]["fx"]
+        # fog (two layers scrolling at different speeds)
+        fcol, fstr = fx["fog"]
+        for lay, sp, k in ((fog_a2, 36.0, 1.0), (fog_b2, -54.0, 0.7)):
+            off = int((T * sp) % OUT_W)
+            m = lay.crop((off, 0, off + OUT_W, 760)).point(lambda v, s=fstr * k: int(v * s))
+            img.paste(fcol, (0, OUT_H - 760 - 120), m)
+        if fx.get("rays"):
+            a = 0.55 + 0.45 * math.sin(T * 0.6)
+            img.paste((255, 236, 170), (0, 0), ray.point(lambda v, s=a: int(v * s)))
+        # embers / dust
+        ec = fx["embers"]
+        for px, py, sp, r, ph in parts:
+            xx_ = px + 34 * math.sin(T * 0.7 + ph)
+            yy_ = (py - sp * T) % (OUT_H + 80) - 40
+            b = 0.45 + 0.5 * math.sin(T * 2.3 + ph)
+            m = dots[r]
+            img.paste((int(ec[0] * b), int(ec[1] * b), int(ec[2] * b)), (int(xx_ - m.width / 2), int(yy_ - m.height / 2)), m)
+        if fx.get("flash"):
+            env = max(0.0, math.sin(T * 0.37 + g * 2.3)) ** 60
+            if env > 0.02:
+                img = Image.blend(img, Image.new("RGB", (OUT_W, OUT_H), (232, 238, 255)), min(0.4, env * 0.4))
+        img.paste((0, 0, 0), (0, 0), vig)
+        if SUBTITLES:
+            img.paste((0, 0, 0), (0, 0), sub_grad)
+        img.paste(mark, (34, 34), mark)
+        img.paste(wmark, ((OUT_W - wmark.width) // 2, OUT_H - 86), wmark)
+
+        o = max(0.0, (T - speech_end) / OUTRO)
+        if o > 0:
+            img = Image.blend(img, Image.new("RGB", (OUT_W, OUT_H), (10, 8, 8)), min(0.92, o * 0.92))
+            e = min(1.0, o * 1.5)
+            ic = ic_big.copy()
+            ic.putalpha(ic.getchannel("A").point(lambda v: int(v * e)))
+            img.paste(ic, ((OUT_W - 200) // 2, OUT_H // 2 - 150), ic)
+            d = ImageDraw.Draw(img)
+            tx = f"@{HANDLE}"
+            d.text(((OUT_W - d.textlength(tx, font=big_f)) / 2, OUT_H // 2 + 90), tx, font=big_f,
+                   fill=(int(255 * e),) * 3)
+        if T < 3.6 and o == 0:
+            e = min(1.0, T / 0.5) * min(1.0, (3.6 - T) / 0.6)
+            t_img = title_img.copy()
+            t_img.putalpha(t_img.getchannel("A").point(lambda v: int(v * e)))
+            img.paste(t_img, (0, 170 - t_img.height // 2), t_img)
+        if SUBTITLES and o < 0.6:
+            c = cap_imgs[i]
+            e = (1 - (1 - min(1.0, x / 0.3)) ** 3) * (1 - o / 0.6)
+            if e < 1:
+                c = c.copy()
+                c.putalpha(c.getchannel("A").point(lambda v: int(v * e)))
+            img.paste(c, (0, 1640 - c.height // 2 + int(16 * (1 - e))), c)
+        return np.ascontiguousarray(img, dtype=np.uint8)
+
+    video = VideoClip(frame, duration=total)
+    songs = list(Path("music").glob("*.mp3"))
+    music_path = str(random.choice(songs)) if songs else f"{tmp}/music.wav"
+    if not songs:
+        make_music_dark(music_path, total + 1)
+    m = AudioFileClip(music_path).volumex(0.17)
+    m = m.subclip(0, min(m.duration, total)).audio_fadeout(1.5)
+    audio = CompositeAudioClip(voice + [m]).set_duration(total)
+    video.set_audio(audio).write_videofile(
+        out,
+        fps=MYTH_FPS,
+        codec="libx264",
+        audio_codec="aac",
+        audio_fps=44100,
+        audio_bitrate="128k",
+        preset="medium",
+        ffmpeg_params=["-pix_fmt", "yuv420p", "-crf", "23", "-maxrate", "5M", "-bufsize", "10M", "-movflags", "+faststart"],
+        logger=None,
+    )
+    NARRATION = "katha"
+    print(f"reel length: {total:.0f}s, size: {os.path.getsize(out) / 1e6:.1f} MB")
+
+
 # ----------------------------------------------------------- Instagram posting
 def post_instagram(path, caption):
     ig, token = os.environ["IG_USER_ID"], os.environ["IG_TOKEN"]
@@ -972,8 +1380,139 @@ Return ONLY JSON: {{"title": "...", "title_highlight": "...", "character": "..."
     raise RuntimeError(f"Gemini story failed: {last}")
 
 
+# ------------------------------------------------------------- mythic story engine
+MYTH_TOPICS = [
+    ("मृत्यु के समय यमदूत कैसे आते हैं", "जीवन भर के अच्छे कर्म ही अंत में सहारा बनते हैं"),
+    ("वैतरणी नदी और गौ-सेवा का महत्व", "दया और सेवा हर राह आसान करती है"),
+    ("चित्रगुप्त का लेखा-जोखा", "हर छोटे-बड़े कर्म का हिसाब होता है, इसलिए आज अच्छा कर्म कीजिए"),
+    ("मृत्यु के बाद तेरह दिन का रहस्य", "अपनों को जीते जी प्रेम और सम्मान दीजिए"),
+    ("पिंडदान और तर्पण क्यों किया जाता है", "श्रद्धा और कृतज्ञता सबसे बड़ा धर्म है"),
+    ("अंतिम समय में तुलसी और गंगाजल", "हरि नाम का स्मरण कभी देर से नहीं होता"),
+    ("अन्नदान का फल", "भूखे को भोजन कराना सबसे बड़ा पुण्य है"),
+    ("माता-पिता की सेवा का फल", "माता-पिता की सेवा सबसे बड़ा धर्म है"),
+    ("झूठ और छल का परिणाम", "सत्य का रास्ता कठिन है पर वही हल्का रखता है"),
+    ("जल दान और प्याऊ का पुण्य", "प्यासे को पानी पिलाना बड़ा पुण्य माना गया है"),
+    ("वृक्ष लगाने का पुण्य", "एक पौधा कई पीढ़ियों को छाँव देता है"),
+    ("गौ-सेवा और दया", "हर जीव पर दया करना धर्म है"),
+    ("अतिथि सत्कार का महत्व", "अतिथि का सम्मान घर में सुख लाता है"),
+    ("क्रोध और अहंकार का फल", "क्रोध और अहंकार इंसान को भीतर से खोखला कर देते हैं"),
+    ("लोभ और कंजूसी का परिणाम", "जो धन किसी के काम न आए वह बोझ बन जाता है"),
+    ("दूसरों का हक़ मारने का परिणाम", "ईमानदारी की कमाई ही टिकती है"),
+    ("सच्चे मन से क्षमा", "क्षमा करने वाला मन से हल्का हो जाता है"),
+    ("श्राद्ध और पितरों का स्मरण", "बुज़ुर्गों का सम्मान जीते जी भी कीजिए"),
+    ("आत्मा की यात्रा का रहस्य", "इस जीवन के कर्म आगे का रास्ता तय करते हैं"),
+    ("धर्मराज के न्याय का सत्य", "न्याय में धन-पद नहीं, कर्म गिने जाते हैं"),
+    ("गरुड़ जी का भगवान विष्णु से पहला प्रश्न", "सच्चा ज्ञान जीवन का दृष्टिकोण बदल देता है"),
+    ("मनुष्य के साथ अंत में क्या जाता है", "धन नहीं, कर्म साथ जाते हैं"),
+    ("विद्या दान का महत्व", "ज्ञान बाँटने से बढ़ता है"),
+    ("वाणी के संयम का फल", "मीठी वाणी सबसे बड़ा पुण्य है"),
+    ("समय पर किए पुण्य की शक्ति", "अच्छा काम कल पर मत टालिए"),
+    ("हरि स्मरण से मिलने वाली शांति", "सच्ची भक्ति मन को निर्भय करती है"),
+    ("गुरु और बड़ों के आशीर्वाद की शक्ति", "बड़ों का आशीर्वाद सबसे बड़ी पूँजी है"),
+    ("परोपकार का फल", "दूसरों की भलाई ही सच्चा धन है"),
+    ("संतोष और सादगी का सुख", "संतोष से बड़ा कोई धन नहीं"),
+]
+MYTH_BANNED = ["खून", "रक्त", "मांस", "शराब", "अंग काट", "चीख", "बलात्कार", "आत्महत्या"]
+
+
+def myth_premise(n):
+    order = list(range(len(MYTH_TOPICS)))
+    random.Random(2027).shuffle(order)
+    return MYTH_TOPICS[order[n % len(order)]]
+
+
+def generate_myth_story(n, key):
+    topic, lesson = myth_premise(n)
+    model = gemini_model("text")
+    kinds = ", ".join(MYTH_KINDS)
+    prompt = f"""Write a dramatic, respectful Hindi narration for a 70-85 second Instagram reel / YouTube Short.
+Topic: "{topic}", based on popular teachings and traditions associated with the Garuda Purana (as told in Hindu tradition).
+Lesson to land at the end: {lesson}.
+It will be shown as dark mythological animation (Yamdoot, Vaitarani, Yamlok, Chitragupta, ghats, diyas, light).
+Tone: solemn documentary storyteller, like a wise pandit narrating, gripping but never scary-for-the-sake-of-scaring.
+Rules:
+- Natural spoken Hindi in Devanagari only. No English words in the lines.
+- 12 to 14 lines. Each line is ONE short sentence (under 70 characters).
+- Line 1: a gripping question or hook (under 12 words) that stops scrolling.
+- Lines 2-9: the story of the topic in order, one clear step per line. Say "गरुड़ पुराण के अनुसार", "मान्यता है" or "कहा जाता है" for beliefs. Never state them as proven fact.
+- Second-last line: one concrete good deed the viewer can do today. Last line: a short question for comments (reply with one Hindi word).
+- NO gore, NO blood, NO torture descriptions, NO threats to the viewer, NO real people, NO religious conflict, NO medical or legal claims.
+- Do not quote verses or claim exact quotations. It is a retelling of popular belief.
+- "title": a gripping Hindi title of 2-4 words. "title_highlight": the 1 word of the title shown in gold.
+- "highlights": for EVERY line, a list of 1 important word copied exactly from that line (shown in gold).
+- "scenes": for EVERY line pick ONE key that best fits the picture: {kinds}. (home = deathbed room with family, tulsi = tulsi plant and diyas, arrive = Yamdoots arriving, march = soul led across a burning desert, river = Vaitarani river at night, forest = dark forest, gate = Yamlok palace gate, court = Chitragupta's ledger and Yamraj's court, ghat = river ghat with pind-daan, light = Vishnudoots and golden light, heaven = peaceful golden heaven, earth = ordinary village life and good deeds, banyan = banyan tree by a river.)
+- "image_prompts": for EVERY line ONE English sentence describing the illustration (who, where, mood). No text in the picture.
+- Also write a Hindi caption (2-3 short lines) with a save-worthy line ("सेव करके रखें:") and 7 hashtags mixing Hindi and English, including #गरुड़पुराण and #garudapuran.
+Return ONLY JSON: {{"title": "...", "title_highlight": "...", "line_list": ["..."], "highlights": [["..."]], "scenes": ["..."], "image_prompts": ["..."], "caption": "..."}}"""
+    url = f"{GEMINI_BASE}/models/{model}:generateContent"
+    last = None
+    for _ in range(3):
+        try:
+            r = requests.post(
+                url,
+                headers={"x-goog-api-key": key},
+                timeout=120,
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 0.9, "responseMimeType": "application/json"},
+                },
+            )
+            r.raise_for_status()
+            text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
+            data = json.loads(text.strip().strip("`").replace("json\n", "", 1))
+            lines = [str(x).strip() for x in data["line_list"]]
+            ok = (
+                10 <= len(lines) <= 16
+                and all(0 < len(x) <= 100 for x in lines)
+                and all(any("\u0900" <= ch <= "\u097f" for ch in x) for x in lines)
+                and not any(b in " ".join(lines) for b in MYTH_BANNED)
+            )
+            if not ok:
+                raise ValueError("story failed checks")
+            hl = data.get("highlights")
+            sc = data.get("scenes")
+            ip = data.get("image_prompts")
+            return {
+                "mode": "mythic",
+                "title": str(data.get("title") or topic).strip(),
+                "title_highlight": str(data.get("title_highlight") or "").strip(),
+                "line_list": lines,
+                "highlights": hl if isinstance(hl, list) and len(hl) == len(lines) else None,
+                "scenes": [str(s) for s in sc] if isinstance(sc, list) and len(sc) == len(lines) else None,
+                "image_prompts": [str(s) for s in ip] if isinstance(ip, list) and len(ip) == len(lines) else None,
+                "caption": str(data["caption"]).strip(),
+                "meta": f"mythic | {topic}",
+            }
+        except Exception as e:
+            last = e
+            time.sleep(3)
+    raise RuntimeError(f"Gemini mythic story failed: {last}")
+
+
+def backup_myth_story(n):
+    path = Path("myth_scripts.json")
+    if not path.exists():
+        return None
+    scripts = json.load(open(path, encoding="utf-8"))
+    item = dict(scripts[n % len(scripts)])
+    item["mode"] = "mythic"
+    return item
+
+
 def get_story(n):
     key = os.getenv("GEMINI_API_KEY")
+    mode = STORY_MODE
+    if mode == "mix":
+        mode = "mythic" if n % 2 == 0 else "katha"
+    if mode == "mythic":
+        if key:
+            try:
+                return generate_myth_story(n, key)
+            except Exception as e:
+                print("Gemini mythic story failed, using backup:", e)
+        item = backup_myth_story(n)
+        if item:
+            return item
     if key:
         try:
             return generate_story(n, key)
@@ -986,10 +1525,18 @@ def get_story(n):
 def main():
     state = json.load(open("posted.json", encoding="utf-8"))
     n = state["next"]
+    today = datetime.now(timezone(timedelta(hours=5, minutes=30))).strftime("%Y-%m-%d")
+    if os.getenv("GITHUB_EVENT_NAME") == "schedule" and state.get("last_date") == today and not DRY_RUN:
+        print("Already posted today, skipping this scheduled run.")
+        return
     item = get_story(n)
     print("Story", n, "|", item.get("meta", "backup story"))
     out = "reel.mp4"
-    build_video(item, out)
+    if item.get("mode") == "mythic":
+        build_mythic_video(item, out)
+    else:
+        build_video(item, out)
+    master_audio(out)
     print("Video ready:", out)
     if DRY_RUN:
         print("DRY_RUN=1, skipping posting.")
@@ -1026,6 +1573,7 @@ def main():
         raise RuntimeError(f"Both Instagram and YouTube failed. IG: {ig_error} | YT: {yt_error}")
 
     state["next"] = n + 1
+    state["last_date"] = today
     log_entry = {
         "n": n,
         "meta": item.get("meta", "backup"),
